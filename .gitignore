@@ -20,6 +20,9 @@ __pycache__/
 !/README.md
 !/bpg-viewer/README.md
 !/docs/generated/**
+# still265 ships this README to crates.io (Cargo.toml `include`), so it is a
+# published artifact rather than a development note.
+!/crates/still265/README.md
 
 # AKR: a rebuildable cache and disposable agent notes.
 .akr/cache/
