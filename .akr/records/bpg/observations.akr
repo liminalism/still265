@@ -79,6 +79,25 @@ record bpg.observation.ctx-evolve-chroma-gains/1 : observation {
     }
 }
 
+record bpg.observation.heic-color-metadata-ignored/1 : observation {
+    title "The HEIC decoder ignores ICC profiles and nclx colour primaries/transfer function"
+    state verified
+    scope [
+        path "crates/bpg-decode/src/heic.rs",
+        path "crates/still265/src/internal/bpg_decode/heic.rs"
+    ]
+    statement """
+        The HEIC `colr` box parser reads an ICC profile payload (`prof`/`ricc`) and the nclx `color_primaries` and `transfer_characteristics` fields, but nothing downstream consumes any of them: `DecodedFrame` carries only `matrix_coeffs` and `full_range`, and no colour-management step exists. The values were previously parsed into struct fields and discarded, which the dead-code lint surfaced; the warnings cleanup stopped parsing them rather than wiring them in, because honouring them means extending `DecodedFrame` and the RGB conversion paths. Decoded HEIC output is therefore not colour-managed and assumes the display primaries and transfer function match the source. This is unchanged behaviour, not a regression, but it is a real gap against ISO/IEC 23008-12 and needs a deliberate decision.
+        """
+    observed_at git:a26859b1972dbc2389f840defe697343d157c735
+    method observation
+    watches [
+        "crates/bpg-decode/src/heic.rs",
+        "crates/still265/src/internal/bpg_decode/heic.rs",
+        "crates/bpg-hevc-decode/src/**"
+    ]
+}
+
 record bpg.observation.pivotal-bucket-comparison/1 : observation {
     title "still265 does fewer evaluations than x265 in every bucket, yet is slower"
     state verified
@@ -218,6 +237,25 @@ record bpg.observation.speed-parity-final-sweep/1 : observation {
             1.14 -> 1.056 (cap) -> 1.040 -> 1.016 (dedup).
             """
     }
+}
+
+record bpg.observation.still265-license-provenance/1 : observation {
+    title "still265 must be distributed under GPL-2.0-or-later"
+    state verified
+    scope [
+        path "crates/bpg-encode/**",
+        path "crates/bpg-hevc-decode/**",
+        path "crates/still265/**",
+        path "libbpg/**",
+        path "x265_4.1/**"
+    ]
+    statement """
+        still265 contains documented ports of x265 code. The vendored x265 headers license that code under GPL version 2 or later. Therefore the published still265 package must use a GPL-2.0-or-later-compatible distribution license; it cannot truthfully be published as MIT or an MIT-equivalent without replacing or separately re-licensing the x265-derived portions.
+        """
+    observed_at git:734674e5376fb76ac10341f7d139b95f2661d533
+    method manual
+    watches [ "crates/still265/**", "x265_4.1/**" ]
+    author "GitHub Uploader"
 }
 
 record bpg.observation.wpp-idle-time/1 : observation {

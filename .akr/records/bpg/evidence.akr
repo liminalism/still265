@@ -122,6 +122,45 @@ record bpg.evidence.finalize-skip-attempt-failed/1 : evidence {
     }
 }
 
+record bpg.evidence.heic-bpg-regressions/1 : evidence {
+    title "The bpg-tools release suite passed, including BPG RGB and YCgCo round trips. Focused still265 BPG round trips passed for gray, 10-bit, 12-bit 4:2:2, and 4:4:4."
+    state verified
+    result pass
+    method command
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    command "cargo test -p bpg-tools --release; cargo test -p still265 --test encode_roundtrip --release <focused cases>"
+    summary """
+        The bpg-tools release suite passed, including BPG RGB and YCgCo round trips. Focused still265 BPG round trips passed for gray, 10-bit, 12-bit 4:2:2, and 4:4:4.
+        """
+    author "GitHub Uploader"
+}
+
+record bpg.evidence.heic-ffmpeg-interop/1 : evidence {
+    title "FFprobe recognized a 64x48 yuv420p HEIC with thumbnail and HEVC streams; FFmpeg decoded it. Additional files were recognized and decoded as Rext gray12le, yuv422p12le, and yuv444p10le."
+    state verified
+    result pass
+    method command
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    command "ffprobe/ffmpeg over CLI-produced HEIC fixtures"
+    summary """
+        FFprobe recognized a 64x48 yuv420p HEIC with thumbnail and HEVC streams; FFmpeg decoded it. Additional files were recognized and decoded as Rext gray12le, yuv422p12le, and yuv444p10le.
+        """
+    author "GitHub Uploader"
+}
+
+record bpg.evidence.heic-roundtrip-matrix/1 : evidence {
+    title "Two tests passed; the encoded HEIC matrix covered gray, 4:2:0, 4:2:2, and 4:4:4 at 8, 10, and 12 bits, reported 17x19 display dimensions, decoded cropped frames, and reported thumbnail, EXIF, and XMP items."
+    state verified
+    result pass
+    method command
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    command "cargo test -p still265 --test heic_roundtrip --release -- --nocapture"
+    summary """
+        Two tests passed; the encoded HEIC matrix covered gray, 4:2:0, 4:2:2, and 4:4:4 at 8, 10, and 12 bits, reported 17x19 display dimensions, decoded cropped frames, and reported thumbnail, EXIF, and XMP items.
+        """
+    author "GitHub Uploader"
+}
+
 record bpg.evidence.parity-sweep-1-016x/1 : evidence {
     title "Final 7-image sweep: aggregate 1.016x vs bpgenc -m9"
     state verified
@@ -306,6 +345,34 @@ record bpg.evidence.slow-oracle-rejection/1 : evidence {
             only 155 cheap-top-1 hits (51.5%).
             """
     }
+}
+
+record bpg.evidence.still265-crates-io-0-6-0/1 : evidence {
+    title "still265 0.6.0 crates.io publication"
+    state verified
+    result pass
+    method command
+    observed_at git:734674e5376fb76ac10341f7d139b95f2661d533
+    command "cargo publish -p still265 --allow-dirty; cargo search still265 --limit 3"
+    summary """
+        Cargo reported successful publication and the registry search returned still265 = 0.6.0.
+        """
+    author "GitHub Uploader"
+}
+
+record bpg.evidence.workspace-warning-free/1 : evidence {
+    title "Workspace builds warning-free with bit-identical encoder output"
+    state verified
+    scope [ all ]
+    result pass
+    method command
+    observed_at git:a26859b1972dbc2389f840defe697343d157c735
+    command """
+        cargo check --workspace --all-targets (default, --all-features, --no-default-features); cargo test --workspace; cargo fmt --all -- --check
+        """
+    summary """
+        All 199 warning sites across the workspace are resolved at the source, with no lint suppression of any kind. cargo check reports zero warnings and zero errors under default, --all-features and --no-default-features; bpg-viewer, which sits outside the workspace, also builds clean after its stale path dependency was corrected. The full test suite passes (still265 lib 142, plus nine integration binaries; bpg-decode 4+6; two pre-existing #[ignore]s untouched) and the tree is rustfmt-clean. Encoder output was checked against 734674e rather than trusted to the tests, since avx2.rs was rewritten extensively: BPG output is byte-identical across {fast,slow} x {420,444} x qp{22,32}, HEIC output is byte-identical, and both binaries decode each other's HEIC files to identical pixels.
+        """
 }
 
 record bpg.evidence.wpp-handoff-scheduler/1 : evidence {

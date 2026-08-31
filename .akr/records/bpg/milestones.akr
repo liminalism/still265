@@ -1,6 +1,40 @@
 akr 0.1
 project bpg-rs
 
+record bpg.milestone.heic-encoding/1 : milestone {
+    title "Pure-Rust HEIC encoding over still265"
+    state completed
+    intent """
+        Add a pure-Rust HEIC encoder that packages still265 HEVC output, supports
+        the backend's chroma and bit-depth matrix, preserves EXIF/XMP, generates
+        a thumbnail, and keeps BPG output compatible.
+        """
+    acceptance {
+        check bpg-regression {
+            statement """
+                Existing BPG tests remain green after shared encode refactoring.
+                """
+            method command
+            verified_by [ @bpg.evidence.heic-bpg-regressions/1 ]
+        }
+        check external-container-validation {
+            statement """
+                Representative output is accepted by an external HEIF implementation.
+                """
+            method command
+            verified_by [ @bpg.evidence.heic-ffmpeg-interop/1 ]
+        }
+        check heic-roundtrip {
+            statement """
+                HEIC output round-trips through the project decoder across supported formats.
+                """
+            method command
+            verified_by [ @bpg.evidence.heic-roundtrip-matrix/1 ]
+        }
+    }
+    author "GitHub Uploader"
+}
+
 record bpg.milestone.parity-baseline-pre-refactor/1 : milestone {
     title "Speed parity baseline: 1.9-2.5x slower than bpgenc -m9"
     state completed

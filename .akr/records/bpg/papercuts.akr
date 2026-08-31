@@ -1,6 +1,50 @@
 akr 0.1
 project bpg-rs
 
+record bpg.papercut.a-broad-rg-over-the-cargo-registry-for-zune/1 : papercut {
+    title "A broad rg over the Cargo registry for zune-jpeg EXIF internals timed…"
+    state verified
+    statement """
+        A broad rg over the Cargo registry for zune-jpeg EXIF internals timed out; narrowing to the resolved package directory avoids scanning the full registry.
+        """
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    author "Codex"
+    created_at 2026-08-10
+}
+
+record bpg.papercut.preparing-the-heic-implementation-commit-akr/1 : papercut {
+    title "Preparing the HEIC implementation commit, akr context rejected the…"
+    state verified
+    statement """
+        Preparing the HEIC implementation commit, akr context rejected the completed milestone as a goal; the workflow does not identify an obvious context target for post-completion handoff work.
+        """
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    author "Codex"
+    created_at 2026-08-10
+}
+
+record bpg.papercut.repository-guidance-spells-the-context/1 : papercut {
+    title "Repository guidance spells the context operation as…"
+    state verified
+    statement """
+        Repository guidance spells the context operation as 'knowledge.context', but only the 'akr' executable is installed; the command mapping is not obvious and the first required context call fails.
+        """
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    author "codex"
+    created_at 2026-08-10
+}
+
+record bpg.papercut.running-akr-get-format-json-on-a-small/1 : papercut {
+    title "Running 'akr get ... --format json' on a small milestone timed out…"
+    state verified
+    statement """
+        Running 'akr get ... --format json' on a small milestone timed out after 14 seconds, while the text form completed; JSON retrieval unexpectedly blocks schema-oriented setup.
+        """
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    author "codex"
+    created_at 2026-08-10
+}
+
 record bpg.papercut.task-brief-for-a-historical-port-asked-for-docs/1 : papercut {
     title "Task brief for a historical port asked for…"
     state verified
@@ -12,6 +56,30 @@ record bpg.papercut.task-brief-for-a-historical-port-asked-for-docs/1 : papercut
     created_at 2026-08-05
 }
 
+record bpg.papercut.the-package-allowlist-assertion-used-pkg-inside/1 : papercut {
+    title "The package-allowlist assertion used `$pkg:` inside an interpolated…"
+    state verified
+    statement """
+        The package-allowlist assertion used `$pkg:` inside an interpolated string, which PowerShell parsed as an invalid variable reference. Use `${pkg}:` when a variable is immediately followed by a colon.
+        """
+    observed_at git:734674e5376fb76ac10341f7d139b95f2661d533
+    about "PowerShell"
+    author "Codex"
+    created_at 2026-08-24
+}
+
+record bpg.papercut.tried-to-assemble-context-from-a-licensing/1 : papercut {
+    title "Tried to assemble context from a licensing observation key, but…"
+    state verified
+    statement """
+        Tried to assemble context from a licensing observation key, but knowledge.context only accepts a milestone, work, or track. The ledger error clarified the accepted goal kinds.
+        """
+    observed_at git:734674e5376fb76ac10341f7d139b95f2661d533
+    about "akr"
+    author "Codex"
+    created_at 2026-08-24
+}
+
 record bpg.papercut.v-020-s-descendant-commit-freshness-gate-akr/1 : papercut {
     title "V-020's descendant-commit freshness gate (AKR-R022) is structurally…"
     state verified
@@ -21,4 +89,40 @@ record bpg.papercut.v-020-s-descendant-commit-freshness-gate-akr/1 : papercut {
     observed_at git:6934e2f49f1434278f89c5222f4639e8889dae2e
     author "sonnet"
     created_at 2026-08-05
+}
+
+record bpg.papercut.while-auditing-the-x265-license-the-web/1 : papercut {
+    title "While auditing the x265 license, the web connector returned a response…"
+    state verified
+    statement """
+        While auditing the x265 license, the web connector returned a response shape without content, so the normal content extraction failed. I continued with the vendored upstream license text and will retry browsing with direct output handling.
+        """
+    observed_at git:734674e5376fb76ac10341f7d139b95f2661d533
+    about "web"
+    author "Codex"
+    created_at 2026-08-24
+}
+
+record bpg.papercut.while-mechanically-rewriting-copied-rust/1 : papercut {
+    title "While mechanically rewriting copied Rust sources, Set-Content…"
+    state verified
+    statement """
+        While mechanically rewriting copied Rust sources, Set-Content -NoNewline was rejected because that parameter is unavailable in this PowerShell environment. Retried using standard UTF-8 Set-Content.
+        """
+    observed_at git:734674e5376fb76ac10341f7d139b95f2661d533
+    about "PowerShell"
+    author "Codex"
+    created_at 2026-08-24
+}
+
+record bpg.papercut.while-recording-the-licensing-observation/1 : papercut {
+    title "While recording the licensing observation, knowledge.propose rejected…"
+    state verified
+    statement """
+        While recording the licensing observation, knowledge.propose rejected local line citations because the source file was not registered as an AKR source. The error was clear; I will record the observation with its manual method and project scope instead of registering a source solely for this release audit.
+        """
+    observed_at git:734674e5376fb76ac10341f7d139b95f2661d533
+    about "akr"
+    author "Codex"
+    created_at 2026-08-24
 }
