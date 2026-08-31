@@ -4,7 +4,7 @@
 //! reference border, select the filtered/unfiltered version for the mode, and
 //! then call a mode-specific primitive.
 
-use bpg_hevc_decode::hevc::intra::{
+use crate::internal::bpg_hevc_decode::hevc::intra::{
     INTRA_PRED_ANGLE, INV_ANGLE, MAX_INTRA_PRED_BLOCK_SIZE, predict_angular,
     predict_dc_from_border, predict_planar_from_border,
 };
@@ -404,16 +404,16 @@ pub fn pred_angular_u8_wide(
 
 #[cfg(test)]
 mod tests {
-    use crate::primitives::{
-        pred_angular_u8, pred_angular_u16, pred_dc_u8, pred_dc_u16, pred_planar_u8, pred_planar_u16,
-    };
-    use bpg_hevc_decode::DecodedFrame;
-    use bpg_hevc_decode::hevc::UNINIT_SAMPLE;
-    use bpg_hevc_decode::hevc::intra::{
+    use crate::internal::bpg_hevc_decode::DecodedFrame;
+    use crate::internal::bpg_hevc_decode::hevc::UNINIT_SAMPLE;
+    use crate::internal::bpg_hevc_decode::hevc::intra::{
         build_reference_borders, build_reference_borders_with_reader, predict_intra_into,
         predict_intra_into_with_reader, reference_filter_applies,
     };
-    use bpg_hevc_decode::hevc::slice::IntraPredMode;
+    use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
+    use crate::primitives::{
+        pred_angular_u8, pred_angular_u16, pred_dc_u8, pred_dc_u16, pred_planar_u8, pred_planar_u16,
+    };
 
     fn fill_pseudo_random(frame: &mut DecodedFrame, bit_depth: u8) {
         let max = (1u32 << bit_depth) - 1;

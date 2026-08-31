@@ -13,7 +13,7 @@
 //! blocks predict from finalized samples (avoiding the inconsistency of
 //! predicting from hard-quant recon while committing RDOQ recon).
 
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::encoder::Encoder;
 use crate::encoder::types::chroma_pred_mode;

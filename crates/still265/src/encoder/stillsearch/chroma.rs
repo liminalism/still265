@@ -16,7 +16,7 @@
 //! coding until the pre-existing parent-chroma mode-mapping quirks there are
 //! resolved.
 
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::cabac::CabacEstimator;
 use crate::contexts::ctx;

@@ -32,8 +32,8 @@ mod source;
 mod tu;
 mod workspace;
 
-use bpg_hevc_decode::hevc::intra;
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::intra;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use super::Encoder;
 pub(super) use api::StillSearch;

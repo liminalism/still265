@@ -1,6 +1,6 @@
 //! 8x8 PartNxN search path.
 
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::cabac::CabacEstimator;
 use crate::encoder::Encoder;

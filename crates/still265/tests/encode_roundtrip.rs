@@ -2,9 +2,9 @@
 //! Annex-B IDR access unit that `bpg-hevc-decode` decodes to **exactly** the
 //! samples the encoder reconstructed, with a sane PSNR against the source.
 
-use bpg_hevc_decode::hevc::decode;
 use std::sync::{Mutex, OnceLock};
 use still265::encoder::{Source, encode, encode_with_stats};
+use still265::internal::bpg_hevc_decode::hevc::decode;
 use still265::{ChromaFormat, DeblockMode, Effort, SaoMode, StillHevcConfig};
 
 fn env_lock() -> &'static Mutex<()> {
@@ -1545,7 +1545,7 @@ fn sao_off_unchanged() {
 // sharp edge, saturated chroma) across every bit depth (8/10/12) and chroma
 // format (4:2:0/4:2:2/4:4:4) at both even and odd dimensions. The invariant
 // checked is the strong one: the stock-style internal decode
-// (`bpg_hevc_decode::hevc::decode`) reproduces the encoder reconstruction
+// (`still265::internal::bpg_hevc_decode::hevc::decode`) reproduces the encoder reconstruction
 // bit-exactly, so any geometry/CBF/scan/transform mismatch in any combination
 // is caught.
 

@@ -9,13 +9,13 @@
 //! are H.265 Table 9-43, also duplicated from the decoder for a
 //! self-contained encoder-side port.
 //!
-//! Output bits are written MSB-first into a `bpg_bitstream::BitWriter`: each
+//! Output bits are written MSB-first into a `crate::internal::bpg_bitstream::BitWriter`: each
 //! full byte produced by `write_out` is appended via `write_bits(8, byte)`,
 //! and `finish` appends the final (possibly non-byte-aligned) tail bits. The
 //! caller is responsible for `rbsp_trailing_bits()` (stop bit + zero padding)
 //! after `finish`.
 
-use bpg_bitstream::BitWriter;
+use crate::internal::bpg_bitstream::BitWriter;
 
 /// LPS range table, H.265 Table 9-46 (`g_lpsTable` in
 /// `x265_4.1/source/common/constants.cpp`).
@@ -141,7 +141,7 @@ impl ContextModel {
     }
 
     /// Current (state, mps), exposed for cross-checking against the
-    /// decoder-side `bpg_hevc_decode::hevc::cabac::ContextModel`.
+    /// decoder-side `crate::internal::bpg_hevc_decode::hevc::cabac::ContextModel`.
     pub fn get_state(&self) -> (u8, u8) {
         (self.state(), self.mps())
     }

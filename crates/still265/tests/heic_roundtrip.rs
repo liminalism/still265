@@ -1,8 +1,10 @@
-use bpg_decode::heic::{decode_heic_to_frame, get_heic_image_info};
-use bpg_encode::EncoderTuning;
-use bpg_encode::heic::{HeicEncodeOptions, ImageOrientation, encode_heic_still_image};
-use bpg_image::{ChromaFormat, ColorSpace, Image};
 use still265::backend::RustStillHevcEncoder;
+use still265::internal::bpg_decode::heic::{decode_heic_to_frame, get_heic_image_info};
+use still265::internal::bpg_encode::EncoderTuning;
+use still265::internal::bpg_encode::heic::{
+    HeicEncodeOptions, ImageOrientation, encode_heic_still_image,
+};
+use still265::internal::bpg_image::{ChromaFormat, ColorSpace, Image};
 use still265::{DeblockMode, Effort, SaoMode};
 
 fn image(chroma: ChromaFormat, depth: u8) -> Image {

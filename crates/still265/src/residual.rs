@@ -19,7 +19,7 @@
 
 use std::sync::OnceLock;
 
-use bpg_bitstream::BitWriter;
+use crate::internal::bpg_bitstream::BitWriter;
 
 use crate::cabac::{CabacEncoder, CabacEstimator, ContextModel};
 use crate::contexts::{Contexts, ctx};

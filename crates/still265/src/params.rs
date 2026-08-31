@@ -8,7 +8,7 @@
 //! `oracle/out/checkerboard__420_8bit_qp24.hevc`. The SPS VUI omits
 //! `video_signal_type_present_flag` (colour info travels in the BPG
 //! container header instead), matching that oracle stream and satisfying
-//! `bpg_hevc::ModifiedSps::rewrite_sps`'s preconditions.
+//! `crate::internal::bpg_hevc::ModifiedSps::rewrite_sps`'s preconditions.
 //!
 //! Phase 3 simplifications relative to that oracle stream (each chosen so
 //! the slice-segment-header writer in `slice.rs` doesn't need to handle the
@@ -30,7 +30,7 @@
 //! for Phase 5 verification) keeps parsing, and would otherwise misread
 //! `rbsp_trailing_bits()` as further VUI flags.
 
-use bpg_bitstream::BitWriter;
+use crate::internal::bpg_bitstream::BitWriter;
 
 use crate::{ChromaFormat, StillHevcConfig};
 
@@ -153,7 +153,7 @@ pub fn write_vps(config: &StillHevcConfig) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bpg_bitstream::BitReader;
+    use crate::internal::bpg_bitstream::BitReader;
 
     fn test_config(deblock: crate::DeblockMode) -> StillHevcConfig {
         StillHevcConfig {
@@ -467,7 +467,7 @@ pub fn write_sps(config: &StillHevcConfig) -> Vec<u8> {
 
     // VUI: no video_signal_type (colour info travels in the BPG container
     // header, not the SPS) — this matches x265's BPG-still-image SPS, which
-    // is the profile `bpg_hevc::ModifiedSps::rewrite_sps` accepts.
+    // is the profile `crate::internal::bpg_hevc::ModifiedSps::rewrite_sps` accepts.
     w.write_bit(1); // vui_parameters_present_flag
     w.write_bit(0); // aspect_ratio_info_present_flag
     w.write_bit(0); // overscan_info_present_flag

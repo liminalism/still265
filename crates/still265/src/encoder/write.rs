@@ -5,9 +5,9 @@
 //! Ported from `bpgenc.c`'s `put_*` / `*_coding_quadtree` / `*_transform_tree`
 //! emit functions, matching the decode order in `bpg-hevc-decode::hevc::ctu`.
 
-use bpg_bitstream::BitWriter;
-use bpg_hevc_decode::DecodedFrame;
-use bpg_hevc_decode::hevc::sao::SaoMap;
+use crate::internal::bpg_bitstream::BitWriter;
+use crate::internal::bpg_hevc_decode::DecodedFrame;
+use crate::internal::bpg_hevc_decode::hevc::sao::SaoMap;
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::cabac::CabacEncoder;
@@ -30,7 +30,7 @@ pub(super) fn write_intra_luma_mode(
     enc: &mut CabacEncoder,
     w: &mut BitWriter,
     ctxs: &mut Contexts,
-    mpm: [bpg_hevc_decode::hevc::slice::IntraPredMode; 3],
+    mpm: [crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode; 3],
     mode: u8,
 ) {
     let mpm_u8 = [mpm[0].as_u8(), mpm[1].as_u8(), mpm[2].as_u8()];
@@ -982,7 +982,7 @@ struct WppWorkerSeed<'a> {
     display_height: u32,
     cat: u8,
     bit_depth: u8,
-    tile_grid: bpg_hevc_decode::hevc::tile::TileGrid,
+    tile_grid: crate::internal::bpg_hevc_decode::hevc::tile::TileGrid,
     src: super::types::Source<'a>,
     frame_width: u32,
     frame_height: u32,

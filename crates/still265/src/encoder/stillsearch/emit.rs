@@ -44,7 +44,7 @@ pub(super) fn leaf_tu(
 }
 
 pub(super) fn cu_leaf(
-    mpm: [bpg_hevc_decode::hevc::slice::IntraPredMode; 3],
+    mpm: [crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode; 3],
     luma_mode: u8,
     tt: TtPlan,
 ) -> CuLeafPlan {

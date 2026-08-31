@@ -2,9 +2,9 @@
 //! bit-identical to `bpg-hevc-decode`'s. This is the invariant that lets the
 //! encoder feed decoder-accurate reconstructed neighbours into intra
 //! prediction: for any coded levels, `still265::transform` and
-//! `bpg_hevc_decode::hevc::transform` must produce the same residual.
+//! `still265::internal::bpg_hevc_decode::hevc::transform` must produce the same residual.
 
-use bpg_hevc_decode::hevc::transform as dec_tf;
+use still265::internal::bpg_hevc_decode::hevc::transform as dec_tf;
 use still265::transform as enc_tf;
 
 /// Deterministic pseudo-random level block with a realistic sparse-ish shape.

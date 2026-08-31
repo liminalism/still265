@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::cabac::CabacEstimator;
 use crate::contexts::Contexts;
@@ -2105,14 +2105,15 @@ fn angular_filtered_modes(
     // Diagnostic-only for now: this uses the committed-frame border builder
     // rather than StillSearch's overlay-aware prediction reader. Keep it
     // env-gated until an overlay-aware border builder and BD sweep prove it out.
-    let (uf, ft, center, _) = bpg_hevc_decode::hevc::intra::build_reference_borders(
-        &state.frame,
-        x0,
-        y0,
-        log2_size,
-        0,
-        true,
-    );
+    let (uf, ft, center, _) =
+        crate::internal::bpg_hevc_decode::hevc::intra::build_reference_borders(
+            &state.frame,
+            x0,
+            y0,
+            log2_size,
+            0,
+            true,
+        );
     let exclusion =
         super::angular::angular_exclusion_mask(cfg, src, &uf, &ft, center, log2_size, mpm);
     let mut modes: Vec<u8> = ALL_INTRA_MODES

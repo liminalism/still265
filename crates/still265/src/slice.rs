@@ -32,7 +32,7 @@
 //! (1) followed by zero `alignment_bit_equal_to_zero`s up to the next byte
 //! boundary, after which `slice_data()` (the CABAC-coded CTU data) begins.
 
-use bpg_bitstream::BitWriter;
+use crate::internal::bpg_bitstream::BitWriter;
 
 use crate::{ChromaFormat, StillHevcConfig};
 

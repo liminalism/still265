@@ -1,38 +1,127 @@
-//! Rust-native still-picture HEVC intra encoder (Phase 3 syntax skeleton).
+//! Pure-Rust HEVC/H.265 still-image encoding, plus BPG and HEIC helpers.
 //!
-//! This crate is a line-by-line port of the *syntax* layer of x265's still
-//! (single-frame, all-intra) encode path: the CABAC arithmetic engine
-//! (`cabac`), the NAL/RBSP writer (`nal`), the VPS/SPS/PPS parameter-set
-//! writers (`params`), and the slice segment header writer (`slice`). Motion,
-//! lookahead, rate control, B/P frames, and the DPB are explicitly out of
-//! scope (see `bpg-rs/FULL_RUST_CODEC_PLAN.md` Phase 3/5).
+//! [`RustStillHevcEncoder`] encodes one all-intra HEVC picture.  [`encode_bpg`]
+//! and [`encode_heic`] wrap the raw HEVC stream in BPG and HEIC containers;
+//! [`decode_heic`] and [`decode_bpg`] expose the corresponding still-image
+//! decoders.  The normal entry point is the encoder builder plus one of the
+//! container helpers.  Advanced callers can use [`encoder`] to supply planar
+//! YCbCr samples and obtain the raw Annex-B HEVC stream.
 //!
-//! The pixel-domain encoder (CTU/CU/TU recursion, intra prediction,
-//! transform/quant, residual CABAC syntax) is Phase 5 and not implemented
-//! here; [`StillHevcEncoder`] currently only assembles parameter-set NALs and
-//! a minimal slice header.
+//! This is a still-image codec, not a video codec.  It supports one lossy,
+//! intra-only 8-, 10-, or 12-bit image in gray, 4:2:0, 4:2:2, or 4:4:4.  It
+//! does not encode alpha, lossless HEVC, animation, inter frames, or any
+//! bitrate-targeted rate-control mode.
 
+extern crate alloc;
+
+/// Implementation modules consolidated into the published crate.
+///
+/// These modules are public only for compatibility with existing advanced
+/// callers.  New code should use the concise root-level API instead.
+#[doc(hidden)]
+pub mod internal {
+    #[doc(hidden)]
+    pub mod bpg_bitstream;
+    #[doc(hidden)]
+    pub mod bpg_decode;
+    #[doc(hidden)]
+    pub mod bpg_encode;
+    #[doc(hidden)]
+    pub mod bpg_format;
+    #[doc(hidden)]
+    pub mod bpg_hevc;
+    #[doc(hidden)]
+    pub mod bpg_hevc_decode;
+    #[doc(hidden)]
+    pub mod bpg_image;
+}
+
+#[doc(hidden)]
 pub mod analysis_cache;
 pub mod backend;
+#[doc(hidden)]
 pub mod batch;
+#[doc(hidden)]
 pub mod cabac;
+#[doc(hidden)]
 pub mod contexts;
+#[doc(hidden)]
 pub mod effort;
 pub mod encoder;
+#[doc(hidden)]
 pub mod nal;
+#[doc(hidden)]
 pub mod params;
+#[doc(hidden)]
 pub mod plan;
+#[doc(hidden)]
 pub mod preanalysis;
 mod primitives;
 mod rdoq;
+#[doc(hidden)]
 pub mod residual;
+#[doc(hidden)]
 pub mod sao;
+#[doc(hidden)]
 pub mod slice;
+#[doc(hidden)]
 pub mod trace;
+#[doc(hidden)]
 pub mod transform;
+#[doc(hidden)]
 pub mod tu_diag;
 
-pub use bpg_image::ChromaFormat;
+pub use crate::internal::bpg_decode::heic::{
+    HeicImageInfo, decode_heic, decode_heic_to_frame, get_heic_image_info,
+};
+pub use crate::internal::bpg_decode::{
+    ContainerKind, DecodeError, DecodeOutput, DecoderConfig, ImageInfo, Limits, PixelLayout,
+};
+pub use crate::internal::bpg_encode::heic::{HeicEncodeOptions, ImageOrientation};
+pub use crate::internal::bpg_encode::{
+    EncodeError, EncoderTuning, HevcBackendCaps, HevcEncodeParams, HevcEncoder,
+};
+pub use crate::internal::bpg_hevc_decode::DecodedFrame;
+pub use crate::internal::bpg_image::{ChromaFormat, ColorSpace, Image};
+pub use backend::{LastEncodeStats, RustStillHevcEncoder};
+
+/// Encode `image` as a complete BPG file with standard tuning.
+///
+/// For metadata or a non-default thumbnail policy, use [`encode_heic`] for
+/// HEIC or [`crate::internal::bpg_encode::encode_still_image`] directly for the advanced BPG
+/// options.
+pub fn encode_bpg(
+    image: Image,
+    encoder: &RustStillHevcEncoder,
+    qp: u8,
+) -> Result<Vec<u8>, EncodeError> {
+    crate::internal::bpg_encode::encode_still_image(image, encoder, qp, 1, EncoderTuning::default())
+}
+
+/// Encode `image` as a complete HEIC file with standard tuning.
+///
+/// `options` can attach a caller-supplied thumbnail, EXIF/XMP payloads, and
+/// display orientation.  The function does not resize or parse metadata.
+pub fn encode_heic(
+    image: Image,
+    encoder: &RustStillHevcEncoder,
+    qp: u8,
+    options: HeicEncodeOptions,
+) -> Result<Vec<u8>, EncodeError> {
+    crate::internal::bpg_encode::heic::encode_heic_still_image(
+        image,
+        encoder,
+        qp,
+        1,
+        EncoderTuning::default(),
+        options,
+    )
+}
+
+/// Decode a complete BPG file to pixels in `layout`.
+pub fn decode_bpg(data: &[u8], layout: PixelLayout) -> Result<DecodeOutput, DecodeError> {
+    DecoderConfig::default().decode(data, layout)
+}
 
 /// How much search work the still encoder spends.
 ///

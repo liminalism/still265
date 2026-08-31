@@ -3,7 +3,7 @@
 //! These structures are the narrow bridge into `write.rs`: StillSearch may build
 //! them only for the selected CTU winner. They are not search-candidate storage.
 
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::plan::DecisionConfidence;
 

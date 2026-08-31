@@ -71,7 +71,7 @@ where
     fn commit_cu_leaf_header_ctx(
         &mut self,
         state: &Encoder<'_>,
-        mpm: [bpg_hevc_decode::hevc::slice::IntraPredMode; 3],
+        mpm: [crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode; 3],
         mode: u8,
         log2_cb_size: u8,
         chroma_mode_idx: u8,

@@ -5,8 +5,8 @@
 //! single test avoids contaminating unrelated encode tests that may run in
 //! parallel inside another test binary.
 
-use bpg_hevc_decode::hevc::decode;
 use still265::encoder::{Source, encode};
+use still265::internal::bpg_hevc_decode::hevc::decode;
 use still265::{ChromaFormat, DeblockMode, Effort, SaoMode, StillHevcConfig};
 
 fn make_textured_source_420(w: usize, h: usize, bd: u8) -> (Vec<u16>, Vec<u16>, Vec<u16>) {

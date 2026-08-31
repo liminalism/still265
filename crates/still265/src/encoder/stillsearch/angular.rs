@@ -1,4 +1,4 @@
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AngularExclusionMode {

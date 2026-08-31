@@ -3,9 +3,9 @@
 //! and slice-header parsers accept. The skeleton emits no slice data, so
 //! full CTU/picture decode is out of scope here.
 
-use bpg_hevc_decode::hevc::bitstream::{NalType, parse_nal_units};
-use bpg_hevc_decode::hevc::params::{parse_pps, parse_sps, parse_vps};
-use bpg_hevc_decode::hevc::slice::SliceHeader;
+use still265::internal::bpg_hevc_decode::hevc::bitstream::{NalType, parse_nal_units};
+use still265::internal::bpg_hevc_decode::hevc::params::{parse_pps, parse_sps, parse_vps};
+use still265::internal::bpg_hevc_decode::hevc::slice::SliceHeader;
 use still265::{ChromaFormat, DeblockMode, Effort, SaoMode, StillHevcConfig, StillHevcEncoder};
 
 #[test]
@@ -95,9 +95,10 @@ fn syntax_skeleton_decode_fails_on_missing_slice_data() {
 
     let bytes = StillHevcEncoder::syntax_skeleton(&config);
 
-    let err = bpg_hevc_decode::hevc::decode(&bytes).expect_err("decode must fail: no slice data");
+    let err = still265::internal::bpg_hevc_decode::hevc::decode(&bytes)
+        .expect_err("decode must fail: no slice data");
     match err {
-        bpg_hevc_decode::HevcError::CabacError(msg) => {
+        still265::internal::bpg_hevc_decode::HevcError::CabacError(msg) => {
             assert!(
                 msg.contains("short"),
                 "expected a CABAC 'data too short' error, got: {msg}"

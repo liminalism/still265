@@ -7,7 +7,7 @@
 
 use crate::cabac::CabacEncoder;
 use crate::contexts::{Contexts, ctx};
-use bpg_bitstream::BitWriter;
+use crate::internal::bpg_bitstream::BitWriter;
 
 use super::types::{QG_LOG2, chroma_qp_from_luma};
 

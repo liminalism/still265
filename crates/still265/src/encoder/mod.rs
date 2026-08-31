@@ -12,9 +12,9 @@ mod write;
 
 use std::sync::Arc;
 
-use bpg_hevc_decode::DecodedFrame;
-use bpg_hevc_decode::hevc::sao::{SaoInfo, SaoMap, apply_sao_threads};
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::DecodedFrame;
+use crate::internal::bpg_hevc_decode::hevc::sao::{SaoInfo, SaoMap, apply_sao_threads};
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::{DeblockMode, SaoMode, StillHevcConfig, nal, params, sao, slice};
 
@@ -31,7 +31,7 @@ pub(super) struct Encoder<'a> {
     pub(super) display_height: u32,
     pub(super) cat: u8,
     pub(super) bit_depth: u8,
-    pub(super) tile_grid: bpg_hevc_decode::hevc::tile::TileGrid,
+    pub(super) tile_grid: crate::internal::bpg_hevc_decode::hevc::tile::TileGrid,
     pub(super) src: Source<'a>,
     pub(super) frame: DecodedFrame,
     pub(super) mode_map: Vec<u8>,
@@ -463,7 +463,7 @@ impl<'a> Encoder<'a> {
     }
 
     pub(in crate::encoder) fn plane_shifts(&self, c_idx: u8) -> (u8, u8) {
-        bpg_hevc_decode::hevc::tile::plane_shifts(c_idx, self.cat)
+        crate::internal::bpg_hevc_decode::hevc::tile::plane_shifts(c_idx, self.cat)
     }
 
     pub(in crate::encoder) fn tile_clamp_bounds(
@@ -682,10 +682,10 @@ fn encode_inner(
         let ctbs_x = width.div_ceil(ctb);
         let ctbs_y = height.div_ceil(ctb);
         match tiles {
-            Some((cols, rows)) => {
-                bpg_hevc_decode::hevc::tile::TileGrid::uniform(ctbs_x, ctbs_y, cols, rows)
-            }
-            None => bpg_hevc_decode::hevc::tile::TileGrid::single(ctbs_x, ctbs_y),
+            Some((cols, rows)) => crate::internal::bpg_hevc_decode::hevc::tile::TileGrid::uniform(
+                ctbs_x, ctbs_y, cols, rows,
+            ),
+            None => crate::internal::bpg_hevc_decode::hevc::tile::TileGrid::single(ctbs_x, ctbs_y),
         }
     };
 
@@ -813,7 +813,7 @@ fn encode_inner(
         }
         if state.deblock {
             let phase_start = std::time::Instant::now();
-            bpg_hevc_decode::hevc::deblock::apply_deblocking_filter_threads(
+            crate::internal::bpg_hevc_decode::hevc::deblock::apply_deblocking_filter_threads(
                 &mut state.frame,
                 0,
                 0,
@@ -847,7 +847,7 @@ fn encode_inner(
         state.stats.phase_write_us += phase_start.elapsed().as_micros() as u64;
         if state.deblock {
             let phase_start = std::time::Instant::now();
-            bpg_hevc_decode::hevc::deblock::apply_deblocking_filter_threads(
+            crate::internal::bpg_hevc_decode::hevc::deblock::apply_deblocking_filter_threads(
                 &mut state.frame,
                 0,
                 0,

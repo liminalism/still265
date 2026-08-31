@@ -3,25 +3,33 @@ name = "still265"
 version.workspace = true
 edition = "2024"
 license.workspace = true
-description = "Rust-native still-picture HEVC intra encoder (still265)"
+repository.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust HEVC/H.265 still-image encoder with BPG and HEIC support"
+readme = "README.md"
+keywords = ["hevc", "h265", "heic", "bpg", "encoder"]
+categories = ["encoding", "multimedia::encoding"]
+# Keep the published source deliberately small: tests, benchmarks, local
+# measurement data, planning material, and vendored reference trees are not
+# needed to build or use the library.
+include = ["/src/**", "/LICENSE", "/README.md"]
 
 [dependencies]
-bpg-bitstream = { path = "../bpg-bitstream" }
-bpg-encode = { path = "../bpg-encode" }
-bpg-image = { path = "../bpg-image" }
-# Reused for the encoder's reconstruction engine: the decoder's `predict_intra`
-# + `DecodedFrame` are the exact spec operations the encoder must invert, so
-# reusing them guarantees the decoder reproduces the encoder's reconstruction.
-# (Phase 5 interim; a self-contained intra_pred.rs port is a later refactor.)
-bpg-hevc-decode = { path = "../bpg-hevc-decode" }
+# These are the only external dependencies in the published crate.  The BPG,
+# HEIC and HEVC support modules live under `src/internal/` so consumers need
+# no unpublished companion packages.
+archmage = { version = "0.8", default-features = false, features = ["macros", "safe_unaligned_simd", "std"] }
+safe_unaligned_simd = "0.2"
 # Optional portable-SIMD backend for the hot primitive kernels (SSD, residual
 # subtraction, forward DCT). `wide` is pure Rust (no C/asm), so the default
 # build stays portable; enabling `wide-simd` only swaps in vectorized kernels
 # that are bit-identical to the scalar reference. See `src/primitives/`.
 wide = { version = "1.3" }
+rayon = { version = "1.10", optional = true }
 
 [features]
-default = ["wide-simd"]
+default = ["std", "wide-simd"]
+std = []
 # Marker feature for profiling builds. Keep profiling-only instrumentation
 # behind this feature if it would perturb normal release measurements.
 flamegraph = []
@@ -34,7 +42,4 @@ dct-histogram = []
 # `--no-default-features` to build a fully scalar binary (useful for testing
 # the scalar reference path without the BPG_PRIMITIVES env override).
 wide-simd = []
-
-[dev-dependencies]
-bpg-hevc = { path = "../bpg-hevc" }
-bpg-decode = { path = "../bpg-decode" }
+rayon = ["dep:rayon"]

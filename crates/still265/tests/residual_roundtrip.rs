@@ -1,17 +1,17 @@
 //! Round-trip test for `residual_coding()`: coefficient blocks written by
 //! `still265::residual::encode_residual` must decode back identically
-//! through `bpg_hevc_decode::hevc::residual::decode_residual`, with both sides
+//! through `still265::internal::bpg_hevc_decode::hevc::residual::decode_residual`, with both sides
 //! using the shared 170-context CABAC state initialized from the same H.265
 //! init values + slice QP. This isolates the residual-coding port (Phase 5)
 //! from the CTU/CU/TU syntax layers above it.
 
-use bpg_bitstream::BitWriter;
-use bpg_hevc_decode::hevc::cabac::{
-    CabacDecoder, ContextModel as DecCtx, INIT_VALUES, context::NUM_CONTEXTS,
-};
-use bpg_hevc_decode::hevc::residual::{ScanOrder as DecScan, decode_residual};
 use still265::cabac::CabacEncoder;
 use still265::contexts::Contexts;
+use still265::internal::bpg_bitstream::BitWriter;
+use still265::internal::bpg_hevc_decode::hevc::cabac::{
+    CabacDecoder, ContextModel as DecCtx, INIT_VALUES, context::NUM_CONTEXTS,
+};
+use still265::internal::bpg_hevc_decode::hevc::residual::{ScanOrder as DecScan, decode_residual};
 use still265::residual::{
     ResidualPricingScratch, ScanOrder, encode_residual, estimate_residual_bits,
     estimate_residual_bits_into,

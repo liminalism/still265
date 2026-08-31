@@ -4,7 +4,7 @@
 //! residual output. Final coding walks these plans and emits the concrete
 //! `CuNode`/`Tt` structures used by the CABAC writer.
 
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::effort::TrialQuality;
 

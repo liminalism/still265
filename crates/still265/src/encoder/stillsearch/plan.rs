@@ -5,7 +5,7 @@
 //! values. Loser candidates may allocate and discard these freely; `emit.rs` is
 //! the only bridge into final syntax trees.
 
-use bpg_hevc_decode::hevc::slice::IntraPredMode;
+use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
 use crate::plan::DecisionConfidence;
 

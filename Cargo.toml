@@ -14,9 +14,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
-license = "GPL3"
+# still265 includes translated portions of x265, whose headers are GPL-2.0-or-later.
+# Use a valid SPDX expression for all publishable workspace crates.
+license = "GPL-2.0-or-later"
+license-file = "x265_4.1/COPYING"
+repository = "https://github.com/LegeApp/bpg-rs"
+rust-version = "1.97"
 
 [profile.release]
 debug = "line-tables-only"

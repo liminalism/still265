@@ -1,13 +1,13 @@
 //! Standalone round-trip test for the CABAC engine: bins written by
 //! `still265::cabac::CabacEncoder` must be read back identically by
-//! `bpg_hevc_decode::hevc::cabac::CabacDecoder`, with both sides' context
+//! `still265::internal::bpg_hevc_decode::hevc::cabac::CabacDecoder`, with both sides' context
 //! models tracking the same (state, mps) after every bin. This isolates the
 //! arithmetic-coder/state-table port from residual-coding syntax (Phase 5),
 //! per `FULL_RUST_CODEC_PLAN.md` Phase 3.
 
-use bpg_bitstream::BitWriter;
-use bpg_hevc_decode::hevc::cabac::{CabacDecoder, ContextModel as DecCtx};
 use still265::cabac::{CabacEncoder, CabacEstimator, ContextModel as EncCtx};
+use still265::internal::bpg_bitstream::BitWriter;
+use still265::internal::bpg_hevc_decode::hevc::cabac::{CabacDecoder, ContextModel as DecCtx};
 
 const INIT_VALUE: u8 = 154; // SAO_MERGE_FLAG init value, H.265 Table 9-31
 const SLICE_QP: i32 = 28;

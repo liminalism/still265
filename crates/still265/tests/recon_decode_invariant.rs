@@ -9,8 +9,8 @@
 //! worse *decoded* PSNR". This test forecloses that hypothesis at the config
 //! where the still265-vs-x265 quality gap is actually measured.
 
-use bpg_hevc_decode::hevc::decode;
 use still265::encoder::{Source, encode};
+use still265::internal::bpg_hevc_decode::hevc::decode;
 use still265::{ChromaFormat, DeblockMode, Effort, SaoMode, StillHevcConfig};
 
 /// Textured 4:2:0 source: blocky base (exercises SAO edge/band offsets and

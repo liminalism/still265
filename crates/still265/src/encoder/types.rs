@@ -1,6 +1,6 @@
 //! Public encoder API types, final-syntax helpers, and lightweight statistics.
 
-use bpg_hevc_decode::hevc::intra::map_chroma_mode_422;
+use crate::internal::bpg_hevc_decode::hevc::intra::map_chroma_mode_422;
 use std::fmt;
 
 use crate::ChromaFormat;

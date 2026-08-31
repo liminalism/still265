@@ -211,14 +211,14 @@ where
         y0: u32,
         log2_size: u8,
         c_idx: u8,
-        mode: bpg_hevc_decode::hevc::slice::IntraPredMode,
+        mode: crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode,
         dst: &mut [u16],
     ) {
         let size = 1usize << log2_size;
         let tile_bounds = state.tile_clamp_bounds(x0, y0, c_idx);
         let overlay = &self.overlay;
         let frameless = self.frameless;
-        bpg_hevc_decode::hevc::intra::predict_intra_into_with_reader(
+        crate::internal::bpg_hevc_decode::hevc::intra::predict_intra_into_with_reader(
             &state.frame,
             x0,
             y0,
@@ -231,7 +231,7 @@ where
             |c, rx, ry| {
                 if let Some((tx0, ty0, tx1, ty1)) = tile_bounds {
                     if rx < tx0 || rx >= tx1 || ry < ty0 || ry >= ty1 {
-                        return Some(bpg_hevc_decode::hevc::UNINIT_SAMPLE);
+                        return Some(crate::internal::bpg_hevc_decode::hevc::UNINIT_SAMPLE);
                     }
                 }
                 match overlay.sample(c, rx, ry) {
@@ -241,7 +241,7 @@ where
                     // out-of-canvas read resolves to UNINIT (= unavailable).
                     None if frameless => {
                         debug_assert!(false, "frameless out-of-canvas read c={c} ({rx},{ry})");
-                        Some(bpg_hevc_decode::hevc::UNINIT_SAMPLE)
+                        Some(crate::internal::bpg_hevc_decode::hevc::UNINIT_SAMPLE)
                     }
                     None => None,
                 }
@@ -264,7 +264,7 @@ where
         y0: u32,
         log2_size: u8,
         c_idx: u8,
-        mode: bpg_hevc_decode::hevc::slice::IntraPredMode,
+        mode: crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode,
         dst: &mut [u8],
         tmp_u16: &mut Vec<u16>,
     ) {
@@ -310,18 +310,20 @@ where
         refs: &IntraRefs,
         log2_size: u8,
         c_idx: u8,
-        mode: bpg_hevc_decode::hevc::slice::IntraPredMode,
+        mode: crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode,
         dst: &mut [u8],
     ) {
         let mode_u8 = mode.as_u8();
         let size = 1usize << log2_size;
-        let border = if bpg_hevc_decode::hevc::intra::reference_filter_applies(size, mode_u8) {
+        let border = if crate::internal::bpg_hevc_decode::hevc::intra::reference_filter_applies(
+            size, mode_u8,
+        ) {
             &refs.ft
         } else {
             &refs.uf
         };
         match mode {
-            bpg_hevc_decode::hevc::slice::IntraPredMode::Planar => {
+            crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode::Planar => {
                 crate::primitives::pred_planar_u8(
                     dst,
                     border,
@@ -331,14 +333,16 @@ where
                     refs.bit_depth,
                 )
             }
-            bpg_hevc_decode::hevc::slice::IntraPredMode::Dc => crate::primitives::pred_dc_u8(
-                dst,
-                border,
-                refs.center,
-                log2_size,
-                c_idx,
-                refs.bit_depth,
-            ),
+            crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode::Dc => {
+                crate::primitives::pred_dc_u8(
+                    dst,
+                    border,
+                    refs.center,
+                    log2_size,
+                    c_idx,
+                    refs.bit_depth,
+                )
+            }
             _ => crate::primitives::pred_angular_u8(
                 dst,
                 border,
@@ -354,20 +358,20 @@ where
     #[allow(clippy::type_complexity)]
     pub(super) fn build_intra_refs_bulk_overlay(
         &self,
-        frame: &bpg_hevc_decode::DecodedFrame,
+        frame: &crate::internal::bpg_hevc_decode::DecodedFrame,
         x0: u32,
         y0: u32,
         log2_size: u8,
         c_idx: u8,
         tile_bounds: Option<(u32, u32, u32, u32)>,
     ) -> (
-        [i32; bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
-        [i32; bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
+        [i32; crate::internal::bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
+        [i32; crate::internal::bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
         usize,
         u8,
     ) {
-        use bpg_hevc_decode::hevc::UNINIT_SAMPLE;
-        use bpg_hevc_decode::hevc::intra::{
+        use crate::internal::bpg_hevc_decode::hevc::UNINIT_SAMPLE;
+        use crate::internal::bpg_hevc_decode::hevc::intra::{
             INTRA_BORDER_CENTER, INTRA_BORDER_LEN, MAX_INTRA_PRED_BLOCK_SIZE,
             apply_reference_filter,
         };
@@ -615,8 +619,8 @@ fn substitute_unavailable_refs(
 /// (no heap), so copying/holding one is cheap.
 #[derive(Clone, Copy)]
 pub(super) struct IntraRefs {
-    pub(super) uf: [i32; bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
-    pub(super) ft: [i32; bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
+    pub(super) uf: [i32; crate::internal::bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
+    pub(super) ft: [i32; crate::internal::bpg_hevc_decode::hevc::intra::INTRA_BORDER_LEN],
     pub(super) center: usize,
     pub(super) bit_depth: u8,
 }

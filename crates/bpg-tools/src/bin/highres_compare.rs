@@ -36,10 +36,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use bpg_encode::{encode_still_image, EncoderTuning};
-use bpg_image::{ColorSpace, Image};
 use clap::{Parser, ValueEnum};
 use still265::backend::RustStillHevcEncoder;
+use still265::internal::bpg_encode::encode_still_image;
+use still265::{ColorSpace, EncoderTuning, Image};
 use still265::{DeblockMode, Effort, SaoMode};
 
 #[cfg(windows)]

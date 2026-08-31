@@ -33,7 +33,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bpg_image::ChromaFormat;
+use crate::internal::bpg_image::ChromaFormat;
 
 use crate::encoder::{EncodeStats, Source, encode_with_stats};
 use crate::{Effort, StillHevcConfig};

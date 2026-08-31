@@ -15,7 +15,7 @@
 //! All optimised backends are **bit-identical** to their scalar references,
 //! enforced by tests in each sub-module.
 
-use bpg_hevc_decode::hevc::transform as dec_transform;
+use crate::internal::bpg_hevc_decode::hevc::transform as dec_transform;
 use std::sync::LazyLock;
 
 pub mod intra;

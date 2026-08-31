@@ -1,8 +1,8 @@
 use bpg_decode::{DecoderConfig, ImageInfo, PixelLayout};
-use bpg_encode::{encode_still_image, EncoderTuning};
 use bpg_format::{ColorSpaceCode, PixelFormat};
-use bpg_image::{ColorSpace, Image};
 use still265::backend::RustStillHevcEncoder;
+use still265::internal::bpg_encode::encode_still_image;
+use still265::{ColorSpace, EncoderTuning, Image};
 use still265::{DeblockMode, Effort, SaoMode};
 
 fn sample_rgb(w: u32, h: u32) -> Vec<u8> {

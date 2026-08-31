@@ -13,8 +13,8 @@
 //!   and `SaoInfo::sao_eo_class[1] == SaoInfo::sao_eo_class[2]` are
 //!   invariants maintained by [`crate::encoder`]'s SAO decision.
 
-use bpg_bitstream::BitWriter;
-use bpg_hevc_decode::hevc::sao::SaoMap;
+use crate::internal::bpg_bitstream::BitWriter;
+use crate::internal::bpg_hevc_decode::hevc::sao::SaoMap;
 
 use crate::cabac::CabacEncoder;
 use crate::contexts::{Contexts, ctx};
@@ -65,7 +65,7 @@ fn offset_reduction(sum: i64, count: u32, applied_offset: i32) -> i64 {
 /// minimizes SSE against the source, and return the total SSE reduction
 /// across all four categories.
 ///
-/// `sao_offset_val` layout matches `bpg_hevc_decode::hevc::sao::SaoInfo`:
+/// `sao_offset_val` layout matches `crate::internal::bpg_hevc_decode::hevc::sao::SaoInfo`:
 /// `[0]`/`[1]` (categories 1/2, `edgeIdx` 0/1) are applied as positive
 /// offsets; `[2]`/`[3]` (categories 3/4, `edgeIdx` 3/4) are stored as
 /// non-negative magnitudes but applied as *negative* offsets by

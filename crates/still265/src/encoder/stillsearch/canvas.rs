@@ -27,8 +27,8 @@
 //! positions is value-identical to a frame read because the background was
 //! loaded from that very frame content (including `UNINIT`).
 
-use bpg_hevc_decode::DecodedFrame;
-use bpg_hevc_decode::hevc::UNINIT_SAMPLE;
+use crate::internal::bpg_hevc_decode::DecodedFrame;
+use crate::internal::bpg_hevc_decode::hevc::UNINIT_SAMPLE;
 
 const CTB: usize = 64;
 
@@ -61,7 +61,8 @@ impl CanvasPlane {
     }
 
     fn reset(&mut self, frame: &DecodedFrame, c_idx: u8, ctu_x: u32, ctu_y: u32) {
-        let (sx, sy) = bpg_hevc_decode::hevc::tile::plane_shifts(c_idx, frame.chroma_format);
+        let (sx, sy) =
+            crate::internal::bpg_hevc_decode::hevc::tile::plane_shifts(c_idx, frame.chroma_format);
         let cw = CTB >> sx;
         let ch = CTB >> sy;
         let stride = 1 + 2 * cw;
@@ -128,7 +129,8 @@ impl CanvasPlane {
         ctu_x: u32,
         ctu_y: u32,
     ) {
-        let (sx, sy) = bpg_hevc_decode::hevc::tile::plane_shifts(c_idx, chroma_format);
+        let (sx, sy) =
+            crate::internal::bpg_hevc_decode::hevc::tile::plane_shifts(c_idx, chroma_format);
         let cw = CTB >> sx;
         let ch = CTB >> sy;
         let stride = 1 + 2 * cw;

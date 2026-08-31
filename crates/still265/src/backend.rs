@@ -1,14 +1,14 @@
-//! [`bpg_encode::HevcEncoder`] implementation backed by this crate's
+//! [`crate::internal::bpg_encode::HevcEncoder`] implementation backed by this crate's
 //! Rust-native still-picture HEVC encoder ([`crate::encoder::encode`]).
 //!
 //! It converts a CTU-padded [`Image`] into [`Source`] slices, builds a
 //! [`StillHevcConfig`], and returns the resulting Annex-B stream for
-//! `bpg_encode::encode_still_image` to pipe through
-//! `bpg_hevc::build_modified_hevc`.
+//! `crate::internal::bpg_encode::encode_still_image` to pipe through
+//! `crate::internal::bpg_hevc::build_modified_hevc`.
 
-use bpg_encode::{EncodeError, HevcBackendCaps, HevcEncodeParams, HevcEncoder};
-use bpg_hevc_decode::DecodedFrame;
-use bpg_image::{ChromaFormat, Image};
+use crate::internal::bpg_encode::{EncodeError, HevcBackendCaps, HevcEncodeParams, HevcEncoder};
+use crate::internal::bpg_hevc_decode::DecodedFrame;
+use crate::internal::bpg_image::{ChromaFormat, Image};
 
 use crate::effort::describe_effort;
 use crate::encoder::{EncodeStats, Source, encode_with_stats};

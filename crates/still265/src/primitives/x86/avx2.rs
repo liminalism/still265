@@ -784,7 +784,9 @@ unsafe fn pred_angular_u8_avx2(
     mode: u8,
     _bit_depth: u8,
 ) {
-    use bpg_hevc_decode::hevc::intra::{INTRA_PRED_ANGLE, INV_ANGLE, MAX_INTRA_PRED_BLOCK_SIZE};
+    use crate::internal::bpg_hevc_decode::hevc::intra::{
+        INTRA_PRED_ANGLE, INV_ANGLE, MAX_INTRA_PRED_BLOCK_SIZE,
+    };
 
     let size = 1usize << log2_size;
     let n = size as i32;

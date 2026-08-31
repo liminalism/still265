@@ -4,7 +4,7 @@
 //! The luma rough-mode search scores angular modes 2..=34. Instead of rebuilding
 //! the reference border + smoothing per mode (as repeated
 //! `predict_intra_into` calls do), the caller builds the unfiltered + smoothed
-//! borders **once** (`bpg_hevc_decode::hevc::intra::build_reference_borders`) and
+//! borders **once** (`crate::internal::bpg_hevc_decode::hevc::intra::build_reference_borders`) and
 //! this kernel predicts all 33 modes into one batch buffer, selecting the
 //! smoothed border per mode via `reference_filter_applies` (x265's
 //! `g_intraFilterFlags[mode] & size`).
@@ -13,7 +13,7 @@
 //! is bit-identical to per-mode `predict_intra_into`; the SIMD variant is
 //! validated byte-for-byte against it.
 
-use bpg_hevc_decode::hevc::intra::{predict_angular, reference_filter_applies};
+use crate::internal::bpg_hevc_decode::hevc::intra::{predict_angular, reference_filter_applies};
 
 /// Number of angular modes (2..=34) produced by the batch.
 pub const ANGULAR_MODES: usize = 33;
@@ -95,9 +95,11 @@ pub fn intra_pred_allangs_u8_scalar(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bpg_hevc_decode::DecodedFrame;
-    use bpg_hevc_decode::hevc::intra::{build_reference_borders, predict_intra_into};
-    use bpg_hevc_decode::hevc::slice::IntraPredMode;
+    use crate::internal::bpg_hevc_decode::DecodedFrame;
+    use crate::internal::bpg_hevc_decode::hevc::intra::{
+        build_reference_borders, predict_intra_into,
+    };
+    use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
     fn fill_pseudo_random(frame: &mut DecodedFrame, bit_depth: u8) {
         let max = (1u32 << bit_depth) - 1;

@@ -11,11 +11,14 @@ use std::{fs::OpenOptions, io::Write};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use bpg_decode::{detect_container_kind, ContainerKind, DecodedFrame, DecoderConfig};
-use bpg_encode::heic::{encode_heic_still_image, HeicEncodeOptions, ImageOrientation};
-use bpg_encode::{encode_still_image, EncoderTuning, HevcEncoder};
-use bpg_image::{ChromaFormat, ColorSpace, Image};
 use still265::backend::RustStillHevcEncoder;
+use still265::internal::bpg_encode::encode_still_image;
+use still265::internal::bpg_encode::heic::encode_heic_still_image;
 use still265::{AqMode, DeblockMode, Effort, SaoMode};
+use still265::{
+    ChromaFormat, ColorSpace, EncoderTuning, HeicEncodeOptions, HevcEncoder, Image,
+    ImageOrientation,
+};
 
 #[derive(Parser)]
 #[command(name = "bpgenc", about = "BPG still-image encoder and decoder")]
