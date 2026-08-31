@@ -3,8 +3,6 @@
 //! This is the only StillSearch module allowed to materialize writer-facing
 //! `CuNode`/`Tt`/`CodedBlock` trees. Search code should pass internal plans.
 
-use crate::plan::DecisionConfidence;
-
 use super::super::syntax::{CodedBlock, CuLeaf, CuNode, LeafTu, NxnInfo, ParentChromaTu, Tt};
 use super::super::types::CHROMA_DM_IDX;
 use super::arena::CoeffArena;
@@ -52,7 +50,6 @@ pub(super) fn cu_leaf(
         mpm,
         luma_mode,
         chroma_mode_idx: CHROMA_DM_IDX,
-        confidence: DecisionConfidence::Clear,
         tt,
         nxn: None,
     }
@@ -149,7 +146,6 @@ fn cu_leaf_syntax(plan: CuLeafPlan, coeffs: &CoeffArena) -> CuLeaf {
         mpm: plan.mpm,
         luma_mode: plan.luma_mode,
         chroma_mode_idx: plan.chroma_mode_idx,
-        confidence: plan.confidence,
         tt: tt(plan.tt, coeffs),
         nxn: plan.nxn.map(nxn),
     }

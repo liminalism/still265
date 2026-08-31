@@ -101,8 +101,6 @@ struct BoxIter<'a> {
 struct IsobmffBox<'a> {
     box_type: FourCC,
     content: &'a [u8],
-    /// Absolute offset of the first content byte within the parent slice.
-    content_offset: usize,
 }
 
 impl<'a> BoxIter<'a> {
@@ -145,14 +143,9 @@ impl<'a> Iterator for BoxIter<'a> {
             return None;
         }
 
-        let content_offset = self.offset + header_size;
         let content = &data[header_size..size_usize];
         self.offset = box_end;
-        Some(IsobmffBox {
-            box_type,
-            content,
-            content_offset,
-        })
+        Some(IsobmffBox { box_type, content })
     }
 }
 
@@ -172,9 +165,7 @@ struct ItemLocation {
 struct ItemInfo {
     item_id: u32,
     item_type: FourCC,
-    item_name: String,
     content_type: String,
-    hidden: bool,
 }
 
 /// HEVC decoder configuration from an hvcC box.
@@ -200,10 +191,16 @@ impl HvcCConfig {
 
 #[derive(Debug, Clone)]
 enum ColorInfoKind {
-    IccProfile(Vec<u8>),
+    // ICC profile bytes are detected but not decoded further: `DecodedFrame`
+    // has no slot for an ICC profile and nothing downstream applies one, so
+    // there is nothing to wire this payload into without a wider color-
+    // management change (see the flag in the cleanup report for this).
+    IccProfile,
     Nclx {
-        color_primaries: u16,
-        transfer_characteristics: u16,
+        // `color_primaries`/`transfer_characteristics` are parsed per the
+        // `colr`/`nclx` box (ISO/IEC 23008-12) but `DecodedFrame` only
+        // carries `full_range`/`matrix_coeffs`, so nothing currently
+        // consumes them; see the cleanup report's latent-bug flag.
         matrix_coefficients: u16,
         full_range: bool,
     },
@@ -745,8 +742,6 @@ fn parse_infe(content: &[u8]) -> Result<ItemInfo, ()> {
     if content.len() < min_len {
         return Err(());
     }
-    let flags = u32::from_be_bytes([0, content[1], content[2], content[3]]);
-    let hidden = (flags & 1) != 0;
     let mut pos = 4;
 
     let item_id = if version < 3 {
@@ -773,16 +768,12 @@ fn parse_infe(content: &[u8]) -> Result<ItemInfo, ()> {
         FourCC(*b"    ")
     };
 
-    let item_name = if pos < content.len() {
+    if pos < content.len() {
+        // item_name (null-terminated) is not consumed downstream; skip past it
+        // to reach content_type without materializing the string.
         let end = content[pos..].iter().position(|&b| b == 0).unwrap_or(0);
-        let name = str::from_utf8(&content[pos..pos + end])
-            .unwrap_or("")
-            .to_string();
         pos += end + 1;
-        name
-    } else {
-        String::new()
-    };
+    }
 
     let content_type = if pos < content.len() {
         let end = content[pos..].iter().position(|&b| b == 0).unwrap_or(0);
@@ -796,9 +787,7 @@ fn parse_infe(content: &[u8]) -> Result<ItemInfo, ()> {
     Ok(ItemInfo {
         item_id,
         item_type,
-        item_name,
         content_type,
-        hidden,
     })
 }
 
@@ -908,13 +897,11 @@ fn parse_colr(c: &[u8]) -> Option<ColorInfoKind> {
                 return None;
             }
             Some(ColorInfoKind::Nclx {
-                color_primaries: u16::from_be_bytes([c[4], c[5]]),
-                transfer_characteristics: u16::from_be_bytes([c[6], c[7]]),
                 matrix_coefficients: u16::from_be_bytes([c[8], c[9]]),
                 full_range: (c[10] >> 7) != 0,
             })
         }
-        b"prof" | b"ricc" => Some(ColorInfoKind::IccProfile(c[4..].to_vec())),
+        b"prof" | b"ricc" => Some(ColorInfoKind::IccProfile),
         _ => None,
     }
 }

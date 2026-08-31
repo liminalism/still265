@@ -676,74 +676,8 @@ where
         (cost, luma.cbf)
     }
 
-    /// Lightweight rank-only evaluation that handles forced-split and leaf TU
-    /// cases. Does not push to overlay, does not allocate TtPlan.
-    /// Returns (RD_cost, luma_cbf).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn eval_simple_rdo_luma(
-        &mut self,
-        state: &Encoder<'_>,
-        x0: u32,
-        y0: u32,
-        log2_size: u8,
-        trafo_depth: u8,
-        luma_mode: u8,
-        lambda: f64,
-    ) -> (f64, bool) {
-        let must_split = log2_size > MAX_TB_LOG2;
-        if must_split {
-            let half = 1u32 << (log2_size - 1);
-            let kid_log2 = log2_size - 1;
-            let kid_depth = trafo_depth + 1;
-            let (c0, _) =
-                self.eval_simple_rdo_luma(state, x0, y0, kid_log2, kid_depth, luma_mode, lambda);
-            let (c1, _) = self.eval_simple_rdo_luma(
-                state,
-                x0 + half,
-                y0,
-                kid_log2,
-                kid_depth,
-                luma_mode,
-                lambda,
-            );
-            let (c2, _) = self.eval_simple_rdo_luma(
-                state,
-                x0,
-                y0 + half,
-                kid_log2,
-                kid_depth,
-                luma_mode,
-                lambda,
-            );
-            let (c3, _) = self.eval_simple_rdo_luma(
-                state,
-                x0 + half,
-                y0 + half,
-                kid_log2,
-                kid_depth,
-                luma_mode,
-                lambda,
-            );
-            (c0 + c1 + c2 + c3, false)
-        } else {
-            let split_flag_coded = state.cat != 2
-                && log2_size > state.effort_template.tu.min_split_log2
-                && trafo_depth < MAX_INTRA_TT_DEPTH;
-            self.eval_tt_luma_leaf_cheap(
-                state,
-                x0,
-                y0,
-                log2_size,
-                trafo_depth,
-                luma_mode,
-                split_flag_coded,
-                lambda,
-            )
-        }
-    }
-
     /// Batched, leaf-major x265-shape simple RDO. Equivalent to calling
-    /// [`eval_simple_rdo_luma`] once per mode, but each concrete TU leaf samples
+    /// `eval_simple_rdo_luma` once per mode, but each concrete TU leaf samples
     /// its source and builds its intra reference border **once**, then evaluates
     /// every candidate mode against them — eliminating the per-mode source
     /// resample and border rebuild that dominated `LumaCheap`. Byte-identical to

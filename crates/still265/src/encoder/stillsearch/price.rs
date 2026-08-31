@@ -45,10 +45,6 @@ pub(super) fn entropy_bits(model: &ContextModel, bin: u8) -> u64 {
     model.entropy_bits(bin) as u64
 }
 
-/// Max rough-search candidates (within the x265 25% threshold) carried into the
-/// exact RD luma-mode pass, before MPMs are unioned in. Tunable per effort tier.
-pub(super) const ROUGH_RD_CANDS: usize = 4;
-
 /// Estimated `prev_intra_luma_pred_flag` + `mpm_idx`/`rem_intra_luma_pred_mode`
 /// bits (1/32768-bit units) for signaling `mode` given the MPM list, mirroring
 /// `write_intra_luma_mode`.

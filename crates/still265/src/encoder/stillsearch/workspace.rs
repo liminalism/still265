@@ -281,14 +281,4 @@ impl BlockScratch {
         self.psy_dct_i16.clear();
         self.simple_rdo_accum.clear();
     }
-
-    pub(super) fn residual_i16_for_log2(&mut self, log2_size: u8) -> &mut Vec<i16> {
-        match log2_size {
-            2 => &mut self.residual_i16_4x4,
-            3 => &mut self.residual_i16_8x8,
-            4 => &mut self.residual_i16_16x16,
-            5 => &mut self.residual_i16_32x32,
-            _ => &mut self.residual_i16_32x32,
-        }
-    }
 }

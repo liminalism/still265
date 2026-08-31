@@ -7,7 +7,6 @@
 //!
 //! - [`ssd_u16`]  ↔ x265 `pixel_ssd`        (`ssd-a.asm`)        — RD distortion.
 //! - [`sub_residual`] ↔ x265 `pixel_sub_ps` (`pixel-util8.asm`)  — residual gen.
-//! - [`forward_dct_1d`] ↔ x265 `dct4/8/16/32` (`dct8.asm`)       — forward DCT.
 //! - [`satd_u16`] ↔ x265 high-bit-depth `pixel_satd` (`pixel-a.asm`) — 10/12-bit
 //!   mode-decision cost.
 //!
@@ -17,7 +16,6 @@
 #[cfg(feature = "dct-histogram")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::round_shift;
 use crate::internal::bpg_hevc_decode::hevc::intra::{
     INTRA_BORDER_CENTER, INTRA_BORDER_LEN, INTRA_PRED_ANGLE, INV_ANGLE, reference_filter_applies,
 };
@@ -268,37 +266,6 @@ pub fn sao_stats_e0(
             }
             xi += 1;
         }
-    }
-}
-
-/// One-dimensional forward DCT row (dot products against `matrix`), then
-/// `round_shift`. Bit-identical to [`super::forward_dct_1d`].
-///
-/// Bounds: `|matrix[k]| <= 90` and `|src[i]| <= 32767`, so each product is
-/// `<= ~3M` and the length-`n` (`<= 32`) accumulation is `<= ~94M`, within
-/// `i32`. Integer addition is associative with no overflow, so the SIMD
-/// tree-reduction equals the scalar left-to-right sum.
-pub fn forward_dct_1d(src: &[i16], dst: &mut [i16], matrix: &[i32], n: usize, shift: i32) {
-    let mut s = [0i32; 32];
-    for i in 0..n {
-        s[i] = src[i] as i32;
-    }
-    for k in 0..n {
-        let row = &matrix[k * n..k * n + n];
-        let mut acc = i32x8::new([0; 8]);
-        let mut i = 0;
-        while i + 8 <= n {
-            let m = i32x8::new(<[i32; 8]>::try_from(&row[i..i + 8]).unwrap());
-            let v = i32x8::new(<[i32; 8]>::try_from(&s[i..i + 8]).unwrap());
-            acc = acc + m * v;
-            i += 8;
-        }
-        let mut sum = acc.reduce_add();
-        while i < n {
-            sum += row[i] * s[i];
-            i += 1;
-        }
-        dst[k] = round_shift(sum, shift);
     }
 }
 
@@ -759,33 +726,6 @@ pub fn sao_stats_bo(
 
 // ─── Phase 3: per-size 2-D forward transforms ──────────────────────────────
 
-fn fwd_dct_nxn_wide(residual: &[i16], out: &mut [i16], n: usize, bit_depth: u8) {
-    debug_assert_eq!(residual.len(), n * n);
-    debug_assert!(out.len() >= n * n);
-    debug_assert!(n <= 32);
-    let log2_n = n.trailing_zeros() as i32;
-    let shift1 = log2_n - 1 + bit_depth as i32 - 8;
-    let shift2 = log2_n + 6;
-    let matrix = super::dct_matrix(n);
-    let mut tmp = [0i16; 1024];
-    let mut line = [0i16; 32];
-    let mut transformed = [0i16; 32];
-    for row in 0..n {
-        line[..n].copy_from_slice(&residual[row * n..row * n + n]);
-        forward_dct_1d(&line[..n], &mut transformed[..n], matrix, n, shift1);
-        for k in 0..n {
-            tmp[k * n + row] = transformed[k];
-        }
-    }
-    for row in 0..n {
-        line[..n].copy_from_slice(&tmp[row * n..row * n + n]);
-        forward_dct_1d(&line[..n], &mut transformed[..n], matrix, n, shift2);
-        for k in 0..n {
-            out[k * n + row] = transformed[k];
-        }
-    }
-}
-
 #[cfg(feature = "dct-histogram")]
 static DCT_COUNT_4: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "dct-histogram")]
@@ -986,10 +926,10 @@ pub fn narrow_u16_to_u8(src: &[u16], dst: &mut [u8], n: usize) {
 mod tests {
     use super::super::{
         abs_sum_i16_scalar, add_clip_u8_scalar, add_clip_u16_scalar, count_nonzero_scalar,
-        dct_matrix, dequantize_scalar, forward_dct_1d as scalar_dct_1d, fwd_dct4_scalar,
-        fwd_dct8_scalar, fwd_dct16_scalar, fwd_dct32_scalar, fwd_dst4_scalar, last_nonzero_scalar,
-        narrow_u16_to_u8_scalar, quantize_scalar, sao_stats_e0_scalar, satd_u16_scalar,
-        ssd_u8_scalar, ssd_u16_scalar, sub_residual_scalar, sub_residual_u8_scalar,
+        dequantize_scalar, fwd_dct4_scalar, fwd_dct8_scalar, fwd_dct16_scalar, fwd_dct32_scalar,
+        fwd_dst4_scalar, last_nonzero_scalar, narrow_u16_to_u8_scalar, quantize_scalar,
+        sao_stats_e0_scalar, satd_u16_scalar, ssd_u8_scalar, ssd_u16_scalar, sub_residual_scalar,
+        sub_residual_u8_scalar,
     };
 
     /// Deterministic xorshift32 PRNG (no external dep).
@@ -1197,28 +1137,6 @@ mod tests {
                     sub_residual_scalar(&src, ss, &pred, ps, &mut want, size);
                     super::sub_residual(&src, ss, &pred, ps, &mut got, size);
                     assert_eq!(got, want, "bd={bd} size={size}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn forward_dct_1d_matches_scalar() {
-        let mut st = 0x0bad_f00du32;
-        for &n in &[4usize, 8, 16, 32] {
-            let matrix = dct_matrix(n);
-            for &shift in &[1i32, 4, 8, 11] {
-                for _ in 0..50 {
-                    let mut line = [0i16; 32];
-                    for v in line[..n].iter_mut() {
-                        // Cover the full i16 intermediate range, signed.
-                        *v = (rng(&mut st) as i32 as i16).clamp(-32767, 32767);
-                    }
-                    let mut want = [0i16; 32];
-                    let mut got = [0i16; 32];
-                    scalar_dct_1d(&line[..n], &mut want[..n], matrix, n, shift);
-                    super::forward_dct_1d(&line[..n], &mut got[..n], matrix, n, shift);
-                    assert_eq!(got[..n], want[..n], "n={n} shift={shift}");
                 }
             }
         }

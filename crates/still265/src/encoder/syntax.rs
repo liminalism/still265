@@ -5,24 +5,12 @@
 
 use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
-use crate::plan::DecisionConfidence;
-
 /// Quantized residual data for one transform block in the final syntax tree.
 #[derive(Clone, Debug)]
 pub(super) struct CodedBlock {
     pub(super) levels: Vec<i16>,
     pub(super) cbf: bool,
     pub(super) frac_bits: u64,
-}
-
-impl CodedBlock {
-    pub(super) fn empty() -> Self {
-        Self {
-            levels: Vec::new(),
-            cbf: false,
-            frac_bits: 0,
-        }
-    }
 }
 
 /// A reconstructed-and-recorded leaf transform unit's coded data.
@@ -120,7 +108,6 @@ pub(super) struct CuLeaf {
     pub(super) mpm: [IntraPredMode; 3],
     pub(super) luma_mode: u8,
     pub(super) chroma_mode_idx: u8,
-    pub(super) confidence: DecisionConfidence,
     pub(super) tt: Tt,
     pub(super) nxn: Option<NxnInfo>,
 }

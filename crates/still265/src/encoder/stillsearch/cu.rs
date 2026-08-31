@@ -4,7 +4,6 @@ use crate::cabac::CabacEstimator;
 use crate::contexts::ctx;
 use crate::effort::{CuEarlyTerminateRule, SplitSearch};
 use crate::encoder::Encoder;
-use crate::plan::DecisionConfidence;
 
 use super::depth::StillSearchDepth;
 use super::emit;
@@ -593,7 +592,6 @@ where
 
         state.stats.final_coded_blocks += 1;
         let mut leaf = emit::cu_leaf(mpm, winner.mode, winner.tt);
-        leaf.confidence = DecisionConfidence::Clear;
 
         let mut cost = winner.cost;
         // x265 `checkIntra` prices the complete CU syntax (part_mode, pred

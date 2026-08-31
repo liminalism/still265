@@ -901,39 +901,6 @@ pub fn apply_rdoq_pricing_mode(
     nnz(levels)
 }
 
-/// Single-scan RDOQ: choose quantized levels for `coeffs` directly from the
-/// transform coefficients. Returns `(levels, nnz)` with the same layout as
-/// `transform::quantize`.
-#[allow(clippy::too_many_arguments)]
-pub fn rdoq_single_scan(
-    ctxs: &Contexts,
-    coeffs: &[i16],
-    log2_size: u8,
-    c_idx: u8,
-    qp: i32,
-    bit_depth: u8,
-    scan_order: ScanOrder,
-    lambda: f64,
-    level2: bool,
-    psy: Option<RdoqPsy<'_>>,
-) -> (Vec<i16>, u32) {
-    let mut scratch = RdoqScratch::default();
-    let result = rdoq_single_scan_into(
-        ctxs,
-        coeffs,
-        log2_size,
-        c_idx,
-        qp,
-        bit_depth,
-        scan_order,
-        lambda,
-        level2,
-        psy,
-        &mut scratch,
-    );
-    (result.levels.to_vec(), result.nnz)
-}
-
 /// Scratch-backed single-scan RDOQ. The returned levels borrow from `scratch`;
 /// callers should copy them only when a materialized coded block is needed.
 #[allow(clippy::too_many_arguments)]
@@ -1450,7 +1417,9 @@ mod rdoq_optimality_tests {
     //! consistently beats RDOQ on TRUE RD, the trellis is leaving bits on the
     //! table; if not, RDOQ selection is near-optimal and the still265-vs-x265
     //! gap is NOT in coefficient selection.
-    use super::{RdoqPricingMode, RdoqScratch, apply_rdoq_pricing_mode, rdoq_single_scan};
+    use super::{
+        RdoqPricingMode, RdoqPsy, RdoqScratch, apply_rdoq_pricing_mode, rdoq_single_scan_into,
+    };
     use crate::cabac::CabacEstimator;
     use crate::contexts::Contexts;
     use crate::residual::{ScanOrder, estimate_residual_bits};
@@ -1458,6 +1427,38 @@ mod rdoq_optimality_tests {
 
     fn lambda(qp: i32) -> f64 {
         0.57 * 2f64.powf((qp as f64 - 12.0) / 3.0)
+    }
+
+    /// Test-only convenience wrapper around [`rdoq_single_scan_into`]: owns its
+    /// scratch and returns owned levels, matching the shape these probes want.
+    #[allow(clippy::too_many_arguments)]
+    fn rdoq_single_scan(
+        ctxs: &Contexts,
+        coeffs: &[i16],
+        log2_size: u8,
+        c_idx: u8,
+        qp: i32,
+        bit_depth: u8,
+        scan_order: ScanOrder,
+        lambda: f64,
+        level2: bool,
+        psy: Option<RdoqPsy<'_>>,
+    ) -> (Vec<i16>, u32) {
+        let mut scratch = RdoqScratch::default();
+        let result = rdoq_single_scan_into(
+            ctxs,
+            coeffs,
+            log2_size,
+            c_idx,
+            qp,
+            bit_depth,
+            scan_order,
+            lambda,
+            level2,
+            psy,
+            &mut scratch,
+        );
+        (result.levels.to_vec(), result.nnz)
     }
 
     fn true_rd(
@@ -1686,12 +1687,44 @@ mod rdoq_optimality_tests {
 
 #[cfg(test)]
 mod psy_rdoq_tests {
-    use super::{RdoqPsy, rdoq_single_scan};
+    use super::{RdoqPsy, RdoqScratch, rdoq_single_scan_into};
     use crate::contexts::Contexts;
     use crate::residual::ScanOrder;
 
     fn lambda(qp: i32) -> f64 {
         0.57 * 2f64.powf((qp as f64 - 12.0) / 3.0)
+    }
+
+    /// Test-only convenience wrapper around [`rdoq_single_scan_into`]: owns its
+    /// scratch and returns owned levels, matching the shape these probes want.
+    #[allow(clippy::too_many_arguments)]
+    fn rdoq_single_scan(
+        ctxs: &Contexts,
+        coeffs: &[i16],
+        log2_size: u8,
+        c_idx: u8,
+        qp: i32,
+        bit_depth: u8,
+        scan_order: ScanOrder,
+        lambda: f64,
+        level2: bool,
+        psy: Option<RdoqPsy<'_>>,
+    ) -> (Vec<i16>, u32) {
+        let mut scratch = RdoqScratch::default();
+        let result = rdoq_single_scan_into(
+            ctxs,
+            coeffs,
+            log2_size,
+            c_idx,
+            qp,
+            bit_depth,
+            scan_order,
+            lambda,
+            level2,
+            psy,
+            &mut scratch,
+        );
+        (result.levels.to_vec(), result.nnz)
     }
 
     /// psy-rdoq keeps an AC coefficient that plain RDOQ zeroes: a lone small

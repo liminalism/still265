@@ -7,8 +7,6 @@
 
 use crate::internal::bpg_hevc_decode::hevc::slice::IntraPredMode;
 
-use crate::plan::DecisionConfidence;
-
 use super::arena::CoeffId;
 
 #[derive(Debug)]
@@ -138,7 +136,6 @@ pub(super) struct CuLeafPlan {
     pub(super) mpm: [IntraPredMode; 3],
     pub(super) luma_mode: u8,
     pub(super) chroma_mode_idx: u8,
-    pub(super) confidence: DecisionConfidence,
     pub(super) tt: TtPlan,
     pub(super) nxn: Option<NxnInfoPlan>,
 }

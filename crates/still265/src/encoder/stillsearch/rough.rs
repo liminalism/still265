@@ -2085,61 +2085,6 @@ const ALL_INTRA_MODES: [u8; 35] = [
     26, 27, 28, 29, 30, 31, 32, 33, 34,
 ];
 
-fn angular_config() -> super::angular::AngularExclusionConfig {
-    super::env::angular_exclusion_config()
-}
-
-fn angular_filtered_modes(
-    state: &mut Encoder<'_>,
-    x0: u32,
-    y0: u32,
-    log2_size: u8,
-    src: &[u16],
-    mpm: [IntraPredMode; 3],
-) -> Option<Vec<u8>> {
-    let cfg = angular_config();
-    if !cfg.enabled() || log2_size < cfg.min_log2_size {
-        return None;
-    }
-
-    // Diagnostic-only for now: this uses the committed-frame border builder
-    // rather than StillSearch's overlay-aware prediction reader. Keep it
-    // env-gated until an overlay-aware border builder and BD sweep prove it out.
-    let (uf, ft, center, _) =
-        crate::internal::bpg_hevc_decode::hevc::intra::build_reference_borders(
-            &state.frame,
-            x0,
-            y0,
-            log2_size,
-            0,
-            true,
-        );
-    let exclusion =
-        super::angular::angular_exclusion_mask(cfg, src, &uf, &ft, center, log2_size, mpm);
-    let mut modes: Vec<u8> = ALL_INTRA_MODES
-        .iter()
-        .copied()
-        .filter(|&m| exclusion.mask.contains(m))
-        .collect();
-    let before_angular = 33usize;
-    let after_angular = modes.iter().filter(|&&m| (2..=34).contains(&m)).count();
-    if after_angular < before_angular {
-        state.stats.angular_exclusions += 1;
-        state.stats.rdo2_angular_exclusion_blocks += 1;
-        state.stats.rdo2_angular_modes_before += before_angular as u64;
-        state.stats.rdo2_angular_modes_after += after_angular as u64;
-        state.stats.rdo2_angular_modes_removed += (before_angular - after_angular) as u64;
-        state.stats.rdo2_angular_game_blocks += u64::from(exclusion.game_changed);
-        state.stats.rdo2_angular_iame_blocks += u64::from(exclusion.iame_changed);
-    }
-    if modes.is_empty() {
-        modes.extend([0, 1, mpm[0].as_u8(), mpm[1].as_u8(), mpm[2].as_u8()]);
-        modes.sort_unstable();
-        modes.dedup();
-    }
-    Some(modes)
-}
-
 /// Record exact-evaluation stats (cost tracking by mode category).
 /// Called once per exact trial (hard-quant and RDOQ trial).
 fn record_exact_stats(state: &mut Encoder<'_>, mode: u8, tt_cost: f64) {

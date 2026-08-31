@@ -1161,7 +1161,6 @@ impl EffortTemplate {
             ),
             rdoq_for_trials: false,
             rdoq_pass_budget: RdoqPassBudget {
-                effort: self.name,
                 qp: desc.qp,
                 canonical: canonical_effort(self.name),
             },
@@ -1426,7 +1425,6 @@ impl BlockSearchBudget {
 /// RDOQ pass budget per-block.
 #[derive(Clone, Copy, Debug)]
 pub struct RdoqPassBudget {
-    effort: Effort,
     qp: i32,
     pub(crate) canonical: Effort,
 }

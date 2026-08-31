@@ -40,7 +40,11 @@ pub(super) struct Encoder<'a> {
     pub(super) ct_depth_stride: usize,
     pub(super) deblock: bool,
     pub(super) sign_data_hiding: bool,
-    pub(super) aq: AqState,
+    // `AqState` is `pub(super)` within `encoder::aq` (visible to `encoder` and
+    // its descendants only); this field is scoped to match rather than
+    // widening `AqState` to crate-visible, since nothing outside `encoder`
+    // actually reads `Encoder::aq`.
+    pub(in crate::encoder) aq: AqState,
     pub(super) cur_qp_y: i32,
     pub(super) cur_qp_c: i32,
     /// Resolved adaptive-quantization strategy + strength + clamp for this

@@ -9,7 +9,7 @@ use crate::cabac::CabacEncoder;
 use crate::contexts::{Contexts, ctx};
 use crate::internal::bpg_bitstream::BitWriter;
 
-use super::types::{QG_LOG2, chroma_qp_from_luma};
+use super::types::chroma_qp_from_luma;
 
 // `QG_LOG2` (= 5, 32x32) is only the *default* quantization-group size; the
 // runtime size for an encode lives in [`AqState::qg_log2`] (4 for the
@@ -84,31 +84,6 @@ pub(super) struct AqState {
 }
 
 impl AqState {
-    /// The inert state used off the adaptive-QP path and by parallel workers.
-    pub(super) fn inert() -> Self {
-        AqState {
-            active: false,
-            qg_log2: QG_LOG2,
-            qp_bd_offset: 0,
-            slice_qp_y: 0,
-            current_qpy: 0,
-            last_qpy_prev_qg: 0,
-            qpy_pred: 0,
-            first_qp_group: true,
-            qg_x: -1,
-            qg_y: -1,
-            coded: false,
-            cu_qp_delta: 0,
-            pred: 0,
-            cu_target: 0,
-            cu_x: 0,
-            cu_y: 0,
-            cu_log2_size: 0,
-            target_qg: (-1, -1),
-            target: 0,
-        }
-    }
-
     /// Reset the per-picture QG-prediction state to the slice start (first QG
     /// predicts from the slice QP). Called at each slice-data pass so the SAO
     /// two-pass re-entry doesn't inherit the previous pass's trailing QG state.

@@ -9,7 +9,6 @@
 
 use std::sync::OnceLock;
 
-use super::angular::{AngularExclusionConfig, AngularExclusionMode};
 use crate::rdoq::RdoqPricingMode;
 
 /// Set to any value to collect `EncodeStats::stillsearch_ledger_ns` bucket
@@ -132,22 +131,12 @@ pub(super) const LUMA_CHEAP_RESIDUAL_PRICE: &str = "BPG_STILLSEARCH_LUMA_CHEAP_R
 /// speed/quality lever; off by default.
 pub(super) const CHEAP_BITS_STATIC: &str = "BPG_STILLSEARCH_CHEAP_BITS_STATIC";
 
-/// Diagnostic angular-mode prefilter for rough luma search:
-/// `off|game|iame|tsame`. Defaults to off. `BPG_BEST_ANGULAR_EXCLUSION` is
-/// accepted as a compatibility alias for old rdo2 experiments.
-pub(super) const ANGULAR_EXCLUSION: &str = "BPG_STILLSEARCH_ANGULAR_EXCLUSION";
-pub(super) const ANGULAR_EXCLUSION_LEGACY: &str = "BPG_BEST_ANGULAR_EXCLUSION";
-
 /// Skip PartNxN for 8×8 CUs whose rough SATD (best mode, from RoughLuma) is
 /// below this threshold. A rough SATD of T means the block's best-mode
 /// prediction error is < T / 64 per pixel on average.
 /// Default 1000: smooth blocks skip NxN (PSNR is unchanged or slightly better
 /// for smooth content; saves ~3s on a 12MP encode). Set to 0 to disable.
 pub(super) const NXN_SKIP_SATD: &str = "BPG_STILLSEARCH_NXN_SKIP_SATD";
-pub(super) const ANGULAR_GAME_VAR: &str = "BPG_ANGULAR_GAME_VAR";
-pub(super) const ANGULAR_IAME_FACTOR: &str = "BPG_ANGULAR_IAME_FACTOR";
-pub(super) const ANGULAR_MIN_KEEP: &str = "BPG_ANGULAR_MIN_KEEP";
-pub(super) const ANGULAR_MIN_LOG2: &str = "BPG_ANGULAR_MIN_LOG2";
 
 /// x265-parity CABAC context evolution during StillSearch RD pricing.
 ///
@@ -942,37 +931,6 @@ pub(super) fn cheap_bits_static() -> bool {
             })
             .unwrap_or(false)
     })
-}
-
-#[inline]
-pub(super) fn angular_exclusion_config() -> AngularExclusionConfig {
-    static CFG: OnceLock<AngularExclusionConfig> = OnceLock::new();
-    *CFG.get_or_init(parse_angular_exclusion_config)
-}
-
-fn parse_angular_exclusion_config() -> AngularExclusionConfig {
-    let raw = std::env::var(ANGULAR_EXCLUSION)
-        .or_else(|_| std::env::var(ANGULAR_EXCLUSION_LEGACY))
-        .ok();
-    let mode = match raw
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("game") => AngularExclusionMode::Game,
-        Some("iame") => AngularExclusionMode::Iame,
-        Some("tsame") => AngularExclusionMode::Tsame,
-        _ => AngularExclusionMode::Off,
-    };
-    AngularExclusionConfig {
-        mode,
-        game_ref_var_threshold: parse_env_or(ANGULAR_GAME_VAR, 8.0),
-        iame_factor: parse_env_or(ANGULAR_IAME_FACTOR, 0.5),
-        min_angular_keep: parse_env_or(ANGULAR_MIN_KEEP, 6),
-        min_log2_size: parse_env_or(ANGULAR_MIN_LOG2, 4),
-        protect_mpm: true,
-    }
 }
 
 /// Threshold below which PartNxN is skipped for 8×8 CUs.
