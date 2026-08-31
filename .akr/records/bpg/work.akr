@@ -137,6 +137,27 @@ record bpg.work.cu-tu-branch-and-bound/1 : work {
     }
 }
 
+record bpg.work.decoded-color-metadata/1 : work {
+    title "Carry colour metadata through decoding instead of discarding it"
+    state proposed
+    scope [
+        path "crates/bpg-decode/src/**",
+        path "crates/bpg-hevc-decode/src/**",
+        path "crates/still265/src/internal/bpg_decode/**"
+    ]
+    intent """
+        Widen what the decoders carry out of a file rather than narrowing it. `DecodedFrame` currently holds only `matrix_coeffs` and `full_range`, so every other piece of colour metadata a container supplies is parsed and dropped. Extend `DecodedFrame` (and the BPG/HEIC decode paths and the RGB conversion) to carry, at minimum: the HEIC `colr` box's nclx `color_primaries` and `transfer_characteristics`, the ICC profile payload from a `prof`/`ricc` colr box, and the equivalent BPG header fields where they exist. Expose them on the public decode output so callers can colour-manage, and honour the transfer function and primaries in the built-in RGB conversion where doing so is well-defined.
+
+        This is deliberately additive: the goal is more information reaching the caller, not less. The warnings cleanup in a26859b removed the parsing of these fields because they were unread and tripping the dead-code lint; re-adding the parsing is the small part, and the reason it was not done there is that the useful version changes public types and conversion behaviour, which wants its own session and its own regression checks.
+
+        Note that two copies must stay in step: `crates/bpg-decode/src/heic.rs` and its vendored twin `crates/still265/src/internal/bpg_decode/heic.rs`.
+        """
+    note """
+        Raised by the warnings cleanup. Behaviour is unchanged today, so this is an enhancement rather than a regression fix; the metadata was already being discarded before that commit.
+        """
+    derived_from [ @bpg.observation.heic-color-metadata-ignored ]
+}
+
 record bpg.work.hybrid-cpu-worker-cap/1 : work {
     title "Hybrid-CPU WPP worker cap for narrow wavefronts"
     state completed

@@ -125,6 +125,18 @@ record bpg.observation.pivotal-bucket-comparison/1 : observation {
     }
 }
 
+record bpg.observation.published-readme-was-untracked/1 : observation {
+    title "still265 0.6.0 shipped a README that was not in version control"
+    state verified
+    scope [ path ".gitignore", path "crates/still265/**" ]
+    statement """
+        `.gitignore` ignores `*.md` wholesale to keep planning notes out of the repository, allowing only the root README, bpg-viewer's README and `docs/generated/**`. `crates/still265/README.md` is listed in the crate's Cargo `include` and was published with 0.6.0, but fell under the blanket rule, so it existed only in the working tree: a fresh clone could not reproduce the published package. Fixed at 1abb211 by giving it its own negation and committing it. Any future crate-level README, CHANGELOG or other published markdown will hit the same rule and needs the same treatment. `AGENTS.md` is likewise untracked, which appears deliberate.
+        """
+    observed_at git:1abb211acc000a2ec8a84add4b0e993ccbb04b71
+    method command
+    watches [ ".gitignore", "crates/*/Cargo.toml" ]
+}
+
 record bpg.observation.rdoq-in-search-bdrate/1 : observation {
     title "RDOQ-in-search extension closes about half the small-set quality gap"
     state verified

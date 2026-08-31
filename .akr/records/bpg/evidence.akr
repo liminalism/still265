@@ -347,6 +347,22 @@ record bpg.evidence.slow-oracle-rejection/1 : evidence {
     }
 }
 
+record bpg.evidence.still265-0-6-0-published-artifact-works/1 : evidence {
+    title "The published still265 0.6.0 artifact builds and round-trips as an external dependency"
+    state verified
+    scope [ path "crates/still265/**" ]
+    result pass
+    method command
+    observed_at git:1abb211acc000a2ec8a84add4b0e993ccbb04b71
+    command """
+        curl static.crates.io/crates/still265/still265-0.6.0.crate; cargo run --release in a fresh crate depending on still265 = "0.6.0" (default and default-features=false)
+        """
+    summary """
+        The .crate published on 2026-08-24 was downloaded from crates.io and used as a real registry dependency from a fresh package outside the workspace. It contains the full src/internal/ tree, LICENSE and README, and compiles standalone. encode_bpg + decode_bpg and encode_heic + decode_heic both round-trip a 137x91 image, under default features and under default-features=false + std. Output bytes are identical to the current workspace tree at 1abb211, confirming the warning cleanup did not change published behaviour. The earlier evidence record only established that `cargo publish` succeeded and that the registry search found the version; it did not exercise the artifact.
+        """
+    derived_from [ @bpg.evidence.still265-crates-io-0-6-0 ]
+}
+
 record bpg.evidence.still265-crates-io-0-6-0/1 : evidence {
     title "still265 0.6.0 crates.io publication"
     state verified
