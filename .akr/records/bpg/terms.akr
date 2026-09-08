@@ -3,7 +3,7 @@ project bpg-rs
 
 record bpg.term.bpg-hevc-decode/1 : term {
     title "bpg-hevc-decode"
-    state active
+    state superseded
     scope [ path "crates/bpg-hevc-decode/**" ]
     definition """
         The pure-Rust HEVC still-image intra decoder crate: CABAC, intra
@@ -14,6 +14,37 @@ record bpg.term.bpg-hevc-decode/1 : term {
         rather than silently normalized.
         """
     aliases [ "bpg-decode" ]
+    author "AGENTS.md"
+    created_at 2026-06-30
+    source {
+        kind legacy
+        path "AGENTS.md"
+        excerpt """
+            `bpg-hevc-decode` the decoder ... Integration tests are in
+            crate-local `tests/` directories, especially `crates/still265/tests`,
+            `crates/bpg-decode/tests`, and `crates/bpg-tools/tests`.
+            """
+    }
+}
+
+record bpg.term.bpg-hevc-decode/2 : term {
+    title "bpg-hevc-decode"
+    state active
+    scope [ path "crates/still265/src/internal/bpg_hevc_decode/**" ]
+    definition """
+        The pure-Rust HEVC still-image intra decoder: CABAC, intra prediction,
+        transform/dequant, deblocking, and SAO.
+
+        It was a standalone `bpg-hevc-decode` crate until 2026-09-08. It is now the
+        `bpg_hevc_decode` module inside `still265`, reachable as
+        `still265::internal::bpg_hevc_decode`; its former integration tests live at
+        `crates/still265/tests/bpg_fixtures.rs`. The naming lag noted on revision 1 —
+        AGENTS.md naming the crate `bpg-hevc-decode` while pointing at
+        `crates/bpg-decode/tests` — is resolved rather than preserved: neither path
+        exists any more.
+        """
+    aliases [ "bpg-decode" ]
+    supersedes [ @bpg.term.bpg-hevc-decode/1 ]
     author "AGENTS.md"
     created_at 2026-06-30
     source {
@@ -68,7 +99,7 @@ record bpg.term.still265/1 : term {
 
 record bpg.term.support-crates/1 : term {
     title "Support crates"
-    state active
+    state superseded
     scope [
         path "crates/bpg-bitstream/**",
         path "crates/bpg-format/**",
@@ -81,6 +112,34 @@ record bpg.term.support-crates/1 : term {
         read/write, respectively.
         """
     aliases [ "shared primitives" ]
+    author "AGENTS.md"
+    created_at 2026-06-30
+    source {
+        kind legacy
+        path "AGENTS.md"
+        excerpt """
+            support crates such as `bpg-bitstream`, `bpg-image`, and
+            `bpg-format` hold shared primitives.
+            """
+    }
+}
+
+record bpg.term.support-crates/2 : term {
+    title "Support crates"
+    state active
+    scope [ path "crates/still265/src/internal/**" ]
+    definition """
+        `bpg_bitstream`, `bpg_image`, and `bpg_format` hold shared primitives used by
+        the encoder and decoder: container varints and bit I/O, image planes and
+        color-space conversion, and BPG container header read/write, respectively.
+
+        They are modules inside `still265`, at `crates/still265/src/internal/`, not
+        separate packages. They were standalone crates until 2026-09-08, when the
+        duplicate copies left behind by the 0.6.0 vendoring were removed in favour of
+        the vendored ones. Reach them as `still265::internal::<module>`.
+        """
+    aliases [ "shared primitives" ]
+    supersedes [ @bpg.term.support-crates/1 ]
     author "AGENTS.md"
     created_at 2026-06-30
     source {

@@ -1,13 +1,9 @@
 [workspace]
 resolver = "2"
+# The BPG/HEVC support crates are not separate packages: they live inside
+# still265 at `src/internal/`, so the published crate is self-contained and
+# there is exactly one copy of that code in the tree.
 members = [
-    "crates/bpg-bitstream",
-    "crates/bpg-image",
-    "crates/bpg-format",
-    "crates/bpg-hevc",
-    "crates/bpg-hevc-decode",
-    "crates/bpg-decode",
-    "crates/bpg-encode",
     "crates/still265",
     "crates/bpg-tools",
     "crates/toojpeg",

@@ -1,13 +1,13 @@
 //! Fixture decode tests for the self-contained BPG decoder.
 //!
-//! These exercise the vendored `bpg-hevc-decode` path end-to-end (BPG container
+//! These exercise the `internal::bpg_hevc_decode` path end-to-end (BPG container
 //! -> Annex-B rebuild -> HEVC decode -> RGBA), with no external dependencies.
 
-use bpg_decode::{DecodeError, DecoderConfig, ImageInfo, PixelLayout};
+use still265::{DecodeError, DecoderConfig, ImageInfo, PixelLayout};
 
 /// Crate-local fixtures generated for these tests.
 fn local_fixture(name: &str) -> Vec<u8> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/bpg_fixtures/");
     std::fs::read(format!("{path}{name}")).unwrap_or_else(|e| panic!("read {name}: {e}"))
 }
 
@@ -57,7 +57,10 @@ fn yuv444_decodes() {
     // teal from stock bpgenc -f 444.
     let data = local_fixture("solid444.bpg");
     let info = ImageInfo::from_bytes(&data).expect("probe solid444");
-    assert!(matches!(info.pixel_format, bpg_format::PixelFormat::Yuv444));
+    assert!(matches!(
+        info.pixel_format,
+        still265::internal::bpg_format::PixelFormat::Yuv444
+    ));
     let out = DecoderConfig::new()
         .decode(&data, PixelLayout::Rgb8)
         .expect("4:4:4 must decode");
@@ -71,7 +74,10 @@ fn yuv422_decodes() {
     // Fixture is a 64x64 solid teal from stock bpgenc -f 422.
     let data = local_fixture("solid422.bpg");
     let info = ImageInfo::from_bytes(&data).expect("probe solid422");
-    assert!(matches!(info.pixel_format, bpg_format::PixelFormat::Yuv422));
+    assert!(matches!(
+        info.pixel_format,
+        still265::internal::bpg_format::PixelFormat::Yuv422
+    ));
     let out = DecoderConfig::new()
         .decode(&data, PixelLayout::Rgb8)
         .expect("4:2:2 must decode");

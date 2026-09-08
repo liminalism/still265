@@ -2,10 +2,10 @@ akr-lock 0.1
 project bpg-rs
 
 build {
-    tool "akr 0.4.0"
+    tool "akr 0.5.0"
     grammar "0.1"
     vocabulary "0.2"
-    source_graph "sha256:d898d688534cb15ac28e877a74da88dd08a34488b002b08c96caa00b5f8d20e2"
+    source_graph "sha256:b49519d0be4dffdfc9c6e3d4189a492107d4bd5403ca56bcf53fb0b381c79aea"
 }
 
 source ".akr/project.akr" {
@@ -24,8 +24,8 @@ source ".akr/records/bpg/constraints.akr" {
 }
 
 source ".akr/records/bpg/decisions.akr" {
-    hash "sha256:d54f73e3be36bea57838111532c746b10ed42783d5be76108af36b6ec7d53e42"
-    records 13
+    hash "sha256:a467eb1883a5b8d835c4562afdee6c46db3329b38f8f7dd3f2c141a2cd32b5f9"
+    records 14
 }
 
 source ".akr/records/bpg/evidence.akr" {
@@ -59,8 +59,8 @@ source ".akr/records/bpg/questions.akr" {
 }
 
 source ".akr/records/bpg/terms.akr" {
-    hash "sha256:59fa9585cc999e27c1e5eb9cfc311d7badd3cb522e24271b1a147ce2e55d551b"
-    records 4
+    hash "sha256:128ae7151e411af9175ef10881d155f84217745f8a93d9734aaa4e9a8783e309"
+    records 6
 }
 
 source ".akr/records/bpg/work.akr" {
@@ -497,8 +497,13 @@ seal @bpg.question.textured-12mp-tail/1 {
 }
 
 seal @bpg.term.bpg-hevc-decode/1 {
+    state superseded
+    hash "sha256:f4b2a969ce705cacb20cdcc1d21d29c6f2269b23cf541479dfe5ed00016a30fb"
+}
+
+seal @bpg.term.bpg-hevc-decode/2 {
     state active
-    hash "sha256:e71a2f3a96efe0af3e00e10e10ed7c54fb8bfdf447a6c7f8b4e55ed665f168d9"
+    hash "sha256:27231f9ca036395d54a00fb3fe606de757c9f4b175b6adaa7b4a040fd894d3f2"
 }
 
 seal @bpg.term.bpg-tools/1 {
@@ -512,8 +517,13 @@ seal @bpg.term.still265/1 {
 }
 
 seal @bpg.term.support-crates/1 {
+    state superseded
+    hash "sha256:048301cd2f779c58a948e0128267501d0bf512b766db75456ca0f89d304b771a"
+}
+
+seal @bpg.term.support-crates/2 {
     state active
-    hash "sha256:61e5493e0f874e312d644298d2a72e4c1d9bdc43d60b3a8ec597c7e4156efe12"
+    hash "sha256:4d864a535e59a8d2a67744080bc5dc83be77a1a68f7eedc53621a0df8f328426"
 }
 
 seal @bpg.work.canonical-slow-variant-c/1 {

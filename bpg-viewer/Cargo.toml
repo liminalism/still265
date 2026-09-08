@@ -11,7 +11,9 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 # Pure-Rust BPG decoder (bpg-rs workspace) — replaces the C libbpgdec FFI.
-bpg-decode = { path = "../crates/bpg-decode" }
+# still265 carries the decoder at `src/internal/bpg_decode` and re-exports the
+# entry points used here; there is no separate bpg-decode package.
+still265 = { path = "../crates/still265" }
 eframe = { version = "0.32", default-features = false, features = ["glow", "wayland", "x11"] }
 
 [profile.release]

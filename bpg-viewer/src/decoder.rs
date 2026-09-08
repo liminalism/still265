@@ -1,13 +1,13 @@
-//! BPG decode via the pure-Rust `bpg-decode` crate (the bpg-rs workspace).
+//! BPG decode via the pure-Rust `still265` crate (the bpg-rs workspace).
 //!
 //! This replaces the previous C `libbpgdec` FFI path: the viewer no longer
 //! needs `libbpgdec.so` at runtime, and it inherits bpg-rs's large-image
 //! support (e.g. 18432x9216 / ~170 MP heightmaps that crash the C tooling).
-//! `bpg-decode` performs the YCbCr->RGB conversion (BT.601/709/2020) internally
+//! still265 performs the YCbCr->RGB conversion (BT.601/709/2020) internally
 //! and returns display-ready RGBA8.
 
 use anyhow::{anyhow, Result};
-use bpg_decode::{DecoderConfig, PixelLayout};
+use still265::{DecoderConfig, PixelLayout};
 
 /// A decoded BPG image, as RGBA8 (`width * height * 4` bytes in `data`).
 pub struct DecodedImage {

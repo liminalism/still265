@@ -6,8 +6,8 @@
 //!
 //!   bpg-ctu-dump <file.bpg> <ctu_px_x> <ctu_px_y> [size=64]
 
-use bpg_hevc_decode::hevc::debug::{self, DecisionLog};
 use std::path::PathBuf;
+use still265::internal::bpg_hevc_decode::hevc::debug::{self, DecisionLog};
 
 const MODE_NAMES: [&str; 2] = ["PLANAR", "DC"];
 
@@ -22,7 +22,7 @@ fn mode_name(m: u8) -> String {
 fn decode_with_log(path: &PathBuf) -> Result<DecisionLog, Box<dyn std::error::Error>> {
     let bytes = std::fs::read(path)?;
     debug::enable_decision_log();
-    let _ = bpg_decode::DecoderConfig::new()
+    let _ = still265::internal::bpg_decode::DecoderConfig::new()
         .decode_to_frame(&bytes)
         .map_err(|e| format!("bpg decode error: {e:?}"))?;
     debug::take_decision_log().ok_or_else(|| "decision log was not collected".into())

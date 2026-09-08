@@ -5,12 +5,12 @@ Fabrice Bellard's HEVC-intra still-image container.
 
 The workspace provides:
 
-- `still265`: a Rust-native HEVC still-image encoder, shaped after x265's
-  all-intra still-picture path;
-- `bpg-hevc-decode`: a pure-Rust HEVC still-image decoder;
+- `still265`: a Rust-native HEVC still-image encoder shaped after x265's
+  all-intra still-picture path, plus the pure-Rust HEVC still-image decoder and
+  the BPG/HEIC container, bitstream and image-conversion support modules it
+  carries internally;
 - `bpg-tools`: a CLI for encoding and decoding images;
-- supporting crates for the BPG container, HEVC bitstream handling, image
-  conversion, and codec plumbing.
+- `toojpeg`: a vendored minimal JPEG writer used by the decode output paths.
 
 No C or C++ encoder/decoder is built or linked. There is no `cmake`, `libx265`,
 `libde265`, or `libbpg` dependency in the Rust workspace. The tools read PNG/JPEG,
@@ -80,16 +80,29 @@ encode path, or lossless mode.
 
 | Crate | Purpose |
 |---|---|
-| `bpg-bitstream` | BPG `ue7` container varints and MSB-first bit I/O with HEVC Exp-Golomb support. |
-| `bpg-image` | Image planes, color spaces, RGB↔YCbCr conversion, chroma subsampling, bit-depth handling, and CTU padding. |
-| `bpg-format` | BPG container header read/write. |
-| `bpg-hevc` | Annex-B NAL parsing, emulation-prevention handling, and VPS/SPS rewriting for BPG's modified HEVC stream. |
-| `bpg-hevc-decode` | Pure-Rust HEVC still-picture intra decoder: CABAC, intra prediction, transform/dequant, deblocking, and SAO. |
-| `bpg-decode` | BPG/HEIC/HEIF container decode to RGB(A), BGR(A), PNG, or JPEG output paths. |
-| `bpg-encode` | `HevcEncoder` trait, still-image encode orchestration, and item-based HEIC writer. |
-| `still265` | Rust-native HEVC intra still encoder. |
+| `still265` | Rust-native HEVC intra still encoder, and the published crate. Self-contained: the support modules below live inside it. |
 | `toojpeg` | Vendored minimal JPEG writer used by decode output. |
 | `bpg-tools` | CLI exposing `encode`, `decode`, and comparison/development tools. |
+
+`still265` is the only crate published to crates.io. The BPG and HEVC support
+code is not a set of separate packages — it lives inside `still265` under
+`src/internal/`, so the published crate needs no companion packages and the
+tree holds exactly one copy of it. The modules are `#[doc(hidden)]` but public,
+reachable as `still265::internal::<module>`:
+
+| Module | Purpose |
+|---|---|
+| `bpg_bitstream` | BPG `ue7` container varints and MSB-first bit I/O with HEVC Exp-Golomb support. |
+| `bpg_image` | Image planes, color spaces, RGB↔YCbCr conversion, chroma subsampling, bit-depth handling, and CTU padding. |
+| `bpg_format` | BPG container header read/write. |
+| `bpg_hevc` | Annex-B NAL parsing, emulation-prevention handling, and VPS/SPS rewriting for BPG's modified HEVC stream. |
+| `bpg_hevc_decode` | Pure-Rust HEVC still-picture intra decoder: CABAC, intra prediction, transform/dequant, deblocking, and SAO. |
+| `bpg_decode` | BPG/HEIC/HEIF container decode to RGB(A), BGR(A), PNG, or JPEG output paths. |
+| `bpg_encode` | `HevcEncoder` trait, still-image encode orchestration, and item-based HEIC writer. |
+
+The commonly used types are re-exported at the root — `encode_bpg`, `encode_heic`,
+`decode_bpg`, `decode_heic`, `Image`, `DecoderConfig`, `PixelLayout` and friends —
+so `still265::internal::` is only needed for the advanced surface.
 
 ## Building and testing
 

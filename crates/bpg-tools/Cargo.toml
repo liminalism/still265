@@ -29,12 +29,8 @@ png = "0.17"
 zune-png = "0.4"
 zune-jpeg = "0.4"
 zune-core = "0.4"
-bpg-image = { path = "../bpg-image" }
-bpg-format = { path = "../bpg-format" }
-bpg-hevc = { path = "../bpg-hevc" }
-bpg-decode = { path = "../bpg-decode" }
-bpg-hevc-decode = { path = "../bpg-hevc-decode" }
-bpg-encode = { path = "../bpg-encode" }
+# The BPG container, image and HEVC decode support all come from still265,
+# which carries them at `src/internal/`. There is no separate support crate.
 still265 = { path = "../still265" }
 toojpeg = { path = "../toojpeg" }
 
@@ -48,10 +44,10 @@ default = ["wide-simd", "rayon"]
 # Parallelize decoder color conversion (YCbCr→RGB / chroma upsampling) across
 # cores. Bit-identical output. The effective speedup for these cross-channel
 # per-pixel conversions (SIMD helps little here).
-rayon = ["bpg-decode/rayon"]
+rayon = ["still265/rayon"]
 # Marker feature for profiling runs, intended for:
 # cargo flamegraph --profile profiling -p bpg-tools --features flamegraph -- ...
 flamegraph = ["still265/flamegraph"]
 # Build the `still265` encoder and the `bpg-hevc-decode` chroma kernels with
 # their portable-SIMD (`wide`) hot paths. Bit-identical output either way.
-wide-simd = ["still265/wide-simd", "bpg-decode/wide-simd"]
+wide-simd = ["still265/wide-simd"]

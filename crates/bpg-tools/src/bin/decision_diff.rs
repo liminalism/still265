@@ -26,7 +26,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use bpg_hevc_decode::hevc::debug::{self, DecisionLog};
+use still265::internal::bpg_hevc_decode::hevc::debug::{self, DecisionLog};
 
 /// Variance thresholds for region classification (match the texture-gap docs).
 const SMOOTH_VAR: f64 = 20.0;
@@ -206,7 +206,7 @@ fn load_luma(path: &PathBuf) -> Result<Luma, Box<dyn std::error::Error>> {
 fn decode_with_log(path: &PathBuf) -> Result<DecisionLog, Box<dyn std::error::Error>> {
     let bytes = std::fs::read(path)?;
     debug::enable_decision_log();
-    let _ = bpg_decode::DecoderConfig::new()
+    let _ = still265::internal::bpg_decode::DecoderConfig::new()
         .decode_to_frame(&bytes)
         .map_err(|e| format!("bpg decode error: {e:?}"))?;
     debug::take_decision_log().ok_or_else(|| "decision log was not collected".into())

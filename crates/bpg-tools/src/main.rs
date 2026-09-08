@@ -10,8 +10,8 @@ use std::{fs::OpenOptions, io::Write};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use bpg_decode::{detect_container_kind, ContainerKind, DecodedFrame, DecoderConfig};
 use still265::backend::RustStillHevcEncoder;
+use still265::internal::bpg_decode::{detect_container_kind, DecodedFrame};
 use still265::internal::bpg_encode::encode_still_image;
 use still265::internal::bpg_encode::heic::encode_heic_still_image;
 use still265::{AqMode, DeblockMode, Effort, SaoMode};
@@ -19,6 +19,7 @@ use still265::{
     ChromaFormat, ColorSpace, EncoderTuning, HeicEncodeOptions, HevcEncoder, Image,
     ImageOrientation,
 };
+use still265::{ContainerKind, DecoderConfig};
 
 #[derive(Parser)]
 #[command(name = "bpgenc", about = "BPG still-image encoder and decoder")]
@@ -1169,7 +1170,9 @@ fn encode_to_target(
 fn decode_any_to_frame(data: &[u8]) -> Result<DecodedFrame, Box<dyn std::error::Error>> {
     match detect_container_kind(data) {
         ContainerKind::Bpg => Ok(DecoderConfig::new().decode_to_frame(data)?),
-        ContainerKind::Heif => Ok(bpg_decode::heic::decode_heic_to_frame(data)?),
+        ContainerKind::Heif => Ok(still265::internal::bpg_decode::heic::decode_heic_to_frame(
+            data,
+        )?),
         ContainerKind::Unknown => {
             Err("unrecognized input container (expected BPG or HEIC/HEIF)".into())
         }
@@ -1235,7 +1238,7 @@ fn save_frame_jpeg(
     let is_bt601 = matches!(frame.matrix_coeffs, 5 | 6);
     let passthrough = is_bt601 && frame.full_range && frame.bit_depth == 8;
     let is_gray = frame.chroma_format == 0;
-    let is_ycbcr = bpg_decode::is_ycbcr_matrix(frame.matrix_coeffs);
+    let is_ycbcr = still265::internal::bpg_decode::is_ycbcr_matrix(frame.matrix_coeffs);
 
     let mut out = Vec::new();
     let mode: &str;

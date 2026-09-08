@@ -789,7 +789,9 @@ fn c_decoded_y_psnr(bpg: &[u8], src: &RgbImage, args: &Args) -> Option<f64> {
     let src_y = &image.planes[0].data;
     let peak = ((1u32 << args.bit_depth) - 1) as f64;
 
-    let frame = bpg_decode::DecoderConfig::new().decode_to_frame(bpg).ok()?;
+    let frame = still265::internal::bpg_decode::DecoderConfig::new()
+        .decode_to_frame(bpg)
+        .ok()?;
     let dec_y = crop_plane(&frame.y_plane, frame.width as usize, display_w, display_h);
     if dec_y.len() != src_y.len() {
         return None;
@@ -1024,8 +1026,8 @@ fn crop_plane(src: &[u16], stride: usize, width: usize, height: usize) -> Vec<u1
 /// pixels the user actually receives — removes that bias and lets the C and rust
 /// numbers be BD-rated against each other directly.
 fn decoded_rgb_psnr(bpg: &[u8], src: &RgbImage) -> Option<f64> {
-    let out = bpg_decode::DecoderConfig::new()
-        .decode(bpg, bpg_decode::PixelLayout::Rgb8)
+    let out = still265::internal::bpg_decode::DecoderConfig::new()
+        .decode(bpg, still265::internal::bpg_decode::PixelLayout::Rgb8)
         .ok()?;
     if out.width != src.width || out.height != src.height || out.data.len() != src.pixels.len() {
         return None;
