@@ -5,7 +5,7 @@ build {
     tool "akr 0.5.0"
     grammar "0.1"
     vocabulary "0.2"
-    source_graph "sha256:b49519d0be4dffdfc9c6e3d4189a492107d4bd5403ca56bcf53fb0b381c79aea"
+    source_graph "sha256:4a638356ac9dd23fe1aa3da575c1e83ab2d9d7adfab17595dead2068c15660f4"
 }
 
 source ".akr/project.akr" {
@@ -39,8 +39,8 @@ source ".akr/records/bpg/milestones.akr" {
 }
 
 source ".akr/records/bpg/observations.akr" {
-    hash "sha256:afeec543900076ca4370df6dd4606747a2f2a8f28226b397bb958fafb673c297"
-    records 12
+    hash "sha256:b5aec54e6375eab19a22d48fd66cf623c0c8ced5cef84374b27674c32d3a0310"
+    records 16
 }
 
 source ".akr/records/bpg/papercuts.akr" {
@@ -64,7 +64,7 @@ source ".akr/records/bpg/terms.akr" {
 }
 
 source ".akr/records/bpg/work.akr" {
-    hash "sha256:0057703669a762d4c3cc1be55cd6d0a6c90b489e14e69b31b7eabb0d19f1587f"
+    hash "sha256:9f8a8c9d3479d4fd4c053aadc906aade3a717dfb234ef10a22e127fa8f645d28"
     records 10
 }
 
@@ -88,8 +88,8 @@ resolution @bpg.work.contiguous-ctu-canvas/1 {
 
 resolution @bpg.work.decoded-color-metadata/1 {
     slot derived_from
-    to @bpg.observation.heic-color-metadata-ignored/1
-    hash "sha256:9aea370e93d039690a424d83f5c3d2acf816e030937dff8590f033ebc55e2745"
+    to @bpg.observation.heic-color-metadata-ignored/3
+    hash "sha256:0b8d05d4c431debc693b015acd13a6f265bcb35b4137b7ea1499b88fff77cc84"
 }
 
 resolution @bpg.work.hybrid-cpu-worker-cap/1 {
@@ -362,8 +362,18 @@ seal @bpg.observation.ctx-evolve-chroma-gains/1 {
 }
 
 seal @bpg.observation.heic-color-metadata-ignored/1 {
+    state superseded
+    hash "sha256:bc8f41a467b693702e2f38b589655aa73303ab5a41c742fd2a6e9b62c6967bac"
+}
+
+seal @bpg.observation.heic-color-metadata-ignored/2 {
+    state superseded
+    hash "sha256:fbdeac810b4c938337d7881ed0476aabf4d638f006d6243d6a7c46c25dc95022"
+}
+
+seal @bpg.observation.heic-color-metadata-ignored/3 {
     state verified
-    hash "sha256:9aea370e93d039690a424d83f5c3d2acf816e030937dff8590f033ebc55e2745"
+    hash "sha256:0b8d05d4c431debc693b015acd13a6f265bcb35b4137b7ea1499b88fff77cc84"
 }
 
 seal @bpg.observation.pivotal-bucket-comparison/1 {
@@ -397,8 +407,18 @@ seal @bpg.observation.speed-parity-final-sweep/1 {
 }
 
 seal @bpg.observation.still265-license-provenance/1 {
+    state superseded
+    hash "sha256:761b5249a6a48a103d9a9acb02eec0218fc489b45fb39de089e19c21ed4aa2b5"
+}
+
+seal @bpg.observation.still265-license-provenance/2 {
+    state superseded
+    hash "sha256:b7b0db12aaf62c45532ffb8f82f0c5b5f9f42f4605c1d6256c7a0be2c124c604"
+}
+
+seal @bpg.observation.still265-license-provenance/3 {
     state verified
-    hash "sha256:d4285a3c329d97815c3e39739c69038e50ea3a16eadbb5511395fdc647affd40"
+    hash "sha256:d901a279314bca252c5f92344c0307fd3c545084364e89a18870517b3fefeeb9"
 }
 
 seal @bpg.observation.wpp-idle-time/1 {

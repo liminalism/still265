@@ -141,9 +141,8 @@ record bpg.work.decoded-color-metadata/1 : work {
     title "Carry colour metadata through decoding instead of discarding it"
     state proposed
     scope [
-        path "crates/bpg-decode/src/**",
-        path "crates/bpg-hevc-decode/src/**",
-        path "crates/still265/src/internal/bpg_decode/**"
+        path "crates/still265/src/internal/bpg_decode/**",
+        path "crates/still265/src/internal/bpg_hevc_decode/**"
     ]
     intent """
         Widen what the decoders carry out of a file rather than narrowing it. `DecodedFrame` currently holds only `matrix_coeffs` and `full_range`, so every other piece of colour metadata a container supplies is parsed and dropped. Extend `DecodedFrame` (and the BPG/HEIC decode paths and the RGB conversion) to carry, at minimum: the HEIC `colr` box's nclx `color_primaries` and `transfer_characteristics`, the ICC profile payload from a `prof`/`ricc` colr box, and the equivalent BPG header fields where they exist. Expose them on the public decode output so callers can colour-manage, and honour the transfer function and primaries in the built-in RGB conversion where doing so is well-defined.
