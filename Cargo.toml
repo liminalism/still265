@@ -16,7 +16,7 @@ edition = "2021"
 # Use a valid SPDX expression for all publishable workspace crates.
 license = "GPL-2.0-or-later"
 license-file = "x265_4.1/COPYING"
-repository = "https://github.com/LegeApp/bpg-rs"
+repository = "https://github.com/liminalism/still265"
 rust-version = "1.97"
 
 [profile.release]

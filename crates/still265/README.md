@@ -1,60 +1,135 @@
 # still265
 
-`still265` is a pure-Rust HEVC/H.265 encoder for a single, all-intra still
-image. It provides convenient in-memory BPG and HEIC encoding helpers, and
-HEIC/BPG decoding helpers. No C or C++ codec is built or linked.
+A Rust-native HEVC/H.265 still-image codec for HEIC and BPG.
 
-## Supported
+[![crates.io](https://img.shields.io/crates/v/still265.svg)](https://crates.io/crates/still265)
+[![docs.rs](https://docs.rs/still265/badge.svg)](https://docs.rs/still265)
+[![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](#license-and-patents)
 
-- Lossy intra-only HEVC still images in 8-, 10-, and 12-bit depth.
-- Gray, YCbCr 4:2:0, 4:2:2, and 4:4:4 input.
-- BPG container encoding and decoding.
-- Item-based HEIC encoding, including optional EXIF, XMP, orientation, and a
-  caller-supplied thumbnail.
-- HEIC/HEIF still-image decoding for the supported HEVC intra feature set.
+`still265` encodes individual images using HEVC intra prediction and writes them as HEIC or BPG files. It also includes a Rust-native decoder for supported HEVC still images in HEIC/HEIF and BPG containers. The codec is implemented in Rust: no system `libheif`, `libx265`, `libde265`, `libbpg`, CMake, or C/C++ codec build is required.
 
-## Not supported
+The library targets image applications, conversion tools, and archival workflows that want direct control over HEVC still-image encoding without a native codec dependency. It is not a video encoder or a complete implementation of every HEIF feature.
 
-- Video, inter prediction, B/P frames, lookahead, animation, or rate control.
-- Alpha encoding, lossless encoding, ABR/CRF/VBV, or two-pass bitrate targeting.
-- Automatic image loading, resizing, thumbnail generation, or metadata parsing.
+## Features
+
+- HEIC and BPG output: encode a single still image into either container, with raw HEVC/Annex B access for advanced integrations.
+- HEVC intra encoder: 35 intra-prediction modes, rate-distortion mode selection, transform trees, quantization/RDOQ, CABAC, deblocking, and Sample Adaptive Offset (SAO).
+- Quality and speed controls: `fast`, `slow` (default), and `placebo` effort levels; constant-QP encoding; optional adaptive quantization, including a measured two-pass mode.
+- Pixel formats: grayscale and 4:2:0, 4:2:2, or 4:4:4 chroma; 8-, 10-, and 12-bit encoding paths.
+- HEIC metadata: writes color-description properties, display orientation, and optional EXIF/XMP and thumbnail items.
+- Still-image decoding: read supported BPG/HEIC/HEIF images into RGB, RGBA, BGR, or BGRA pixels, or access decoded planar frames.
+- Portable implementation: Rust codec code, with portable SIMD and platform-specific acceleration where available; no native HEVC library to install or link.
 
 ## Quick start
 
-```rust
-use still265::{
-    ColorSpace, Effort, HeicEncodeOptions, Image, PixelLayout,
-    RustStillHevcEncoder, decode_heic, encode_heic,
-};
+### Rust library
 
-let (width, height) = (2, 2);
-let rgb = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
-let image = Image::from_rgb8(&rgb, width, height, ColorSpace::Srgb, false, 8);
-let encoder = RustStillHevcEncoder::new(Effort::Slow);
+Add the published crate:
 
-let heic = encode_heic(image, &encoder, 28, HeicEncodeOptions::default())?;
-let decoded = decode_heic(&heic, PixelLayout::Rgba8)?;
-assert_eq!((decoded.width, decoded.height), (width, height));
-# Ok::<(), Box<dyn std::error::Error>>(())
+```toml
+[dependencies]
+still265 = "0.6.1"
 ```
 
-`ColorSpace::Srgb` tags samples that are already sRGB-encoded: the BT.709
-matrix, and IEC 61966-2-1 transfer. The helper does not linearize them.
-`encode_heic` subsamples YCbCr-family 4:4:4 to 4:2:0 unless
-`HeicEncodeOptions::preserve_chroma` is set, so the default file uses the
-`heic` brand. RGB, YCgCo, 4:2:2, and preserved 4:4:4 use major brand `mif1`
-and do not claim `heic` or `heix`.
+Encode an RGB image to HEIC and decode it back:
 
-`Image` is the in-memory input type. Construct it from RGB/RGBA/luma data, or
-from your own planar YCbCr pipeline. `qp` is the HEVC constant quantizer in the
-range 0 through 51; lower values produce larger, higher-quality output.
+```rust
+use still265::{
+    decode_heic, encode_heic, ColorSpace, Effort, HeicEncodeOptions,
+    Image, PixelLayout, RustStillHevcEncoder,
+};
 
-Use `encode_bpg(image, &encoder, qp)` for BPG.  The root-level
-`HevcEncoder`, `HevcEncodeParams`, and `EncoderTuning` exports support raw
-Annex-B HEVC output and advanced tuning; the `internal` module is deliberately
-hidden from generated documentation and is not the recommended starting point.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let (width, height) = (2, 2);
+    let rgb = [
+        255, 0, 0,    0, 255, 0,
+        0, 0, 255,    255, 255, 255,
+    ];
 
-## License
+    let image = Image::from_rgb8(&rgb, width, height, ColorSpace::Srgb, false, 8);
+    let encoder = RustStillHevcEncoder::new(Effort::Slow);
 
-GPL-2.0-or-later. `still265` contains translated portions of x265, which is
-licensed under GPL-2.0-or-later; it is not MIT-licensed.
+    // HEVC constant quantizer: lower QP generally means better quality and larger files.
+    let heic = encode_heic(image, &encoder, 28, HeicEncodeOptions::default())?;
+    std::fs::write("photo.heic", &heic)?;
+
+    let decoded = decode_heic(&heic, PixelLayout::Rgba8)?;
+    assert_eq!((decoded.width, decoded.height), (width, height));
+    println!("Decoded {}×{} image", decoded.width, decoded.height);
+    Ok(())
+}
+```
+
+For BPG, use `encode_bpg(image, &encoder, qp)` and `decode_bpg(&bytes, layout)`. The `Image` type also accepts 16-bit RGB/luma samples and planar YCbCr input. For HEIC, `get_heic_image_info()` reads basic image information without decoding the picture, and `decode_heic_thumbnail()` decodes an embedded thumbnail when one is present.
+
+See the [API documentation](https://docs.rs/still265) for the encoder settings, decode limits, pixel layouts, and advanced raw-HEVC interfaces.
+
+## Encoding notes
+
+HEIC compatibility: The default library HEIC path converts YCbCr-family 4:4:4 input to 4:2:0 for broader device compatibility. `HeicEncodeOptions::preserve_chroma` keeps 4:4:4, while RGB/YCgCo input also remains 4:4:4. These less common profiles are written under the generic `mif1` brand rather than being mislabeled as ordinary `heic`, and may not work with phone hardware decoders.
+
+Metadata: `HeicEncodeOptions` can attach caller-supplied EXIF, XMP, display orientation, and an already-prepared thumbnail. The library does not automatically read metadata from source files, resize the input image, or generate thumbnails; those conveniences are provided by the CLI for supported source images.
+
+## Supported formats and limitations
+
+| Capability | Status |
+| --- | --- |
+| HEIC single-image encoding | Supported: HEVC intra with item-based HEIF container |
+| BPG encoding | Supported |
+| HEIC/HEIF and BPG still decoding | Supported for the implemented container and intra-bitstream feature set |
+| Grayscale, 4:2:0, 4:2:2, 4:4:4 | Supported in the codec; device compatibility varies |
+| 8-, 10-, 12-bit images | Supported encoding paths; test the intended decoder/device |
+| EXIF, XMP, orientation, thumbnails | HEIC writing supported via options; CLI can copy supported metadata and generate a thumbnail |
+| Alpha-channel encoding | Not supported |
+| Lossless HEVC encoding | Not supported |
+| Video, inter frames, animation, image sequences | Not supported |
+| CRF, ABR, VBV, video-style lookahead | Not supported; the CLI offers a repeated-encode size search instead |
+| Complete HEIF/HDR and ICC color management | Not supported |
+
+The decoder interprets supported YCbCr matrix and range information, but does not currently apply embedded ICC profiles or fully honor color primaries and transfer functions. It is not a substitute for a color-managed HEIF implementation when accurate wide-gamut or HDR display is essential.
+
+Other practical considerations:
+
+- HEVC encoding is computationally intensive. Memory usage and latency increase substantially with image resolution, bit depth, and effort level.
+- `still265` does not use hardware HEVC encode/decode APIs. Performance varies with image content, CPU and settings; `slow` emphasizes compression decisions over minimum latency.
+- HEIC has substantially broader application support than BPG, but available HEIC decoders differ in their support for unusual chroma formats and profiles. BPG is primarily useful where you control the reader or the conversion pipeline.
+- HEVC is lossy at ordinary QP settings. A higher output bit depth does not recover precision from an 8-bit source.
+
+## How it works
+
+```text
+RGB / luma / planar YCbCr
+            │
+            ▼
+Color conversion and optional chroma subsampling
+            │
+            ▼
+     HEVC intra encoder
+  prediction · transforms · RDOQ · CABAC
+         deblock · SAO
+            │
+            ▼
+     HEVC bitstream
+       ┌────┴────┐
+       ▼         ▼
+  HEIC writer  BPG writer
+       │         │
+       ▼         ▼
+  .heic/.heif   .bpg
+```
+
+The encoder implements an all-intra still-picture path inspired by x265. It uses rate-distortion decisions to select prediction and transform structure; effort settings alter search work rather than switching to an unrelated encoder. The implementation includes wavefront-oriented scheduling and SIMD-accelerated primitives, with benchmark/debugging controls available for developers. Advanced callers can use the exported `HevcEncoder` interface to work with raw HEVC bitstreams rather than a complete image container.
+
+The published `still265` crate includes its internal HEVC decoder, image conversion, BPG parser/writer, and HEIF support; these do not require separate, unpublished crates. 
+
+## Command-line tool
+
+The [repository](https://github.com/liminalism/still265) includes the `bpgenc` CLI (`crates/bpg-tools`) for HEIC and BPG encoding and decoding, with options for QP, effort, chroma format, bit depth, adaptive quantization and target file size. It is not part of this crate.
+
+## License and patents
+
+`still265` is licensed under GPL-2.0-or-later. It includes translated portions of the GPL-licensed x265 implementation. Although the codec is built in Rust and does not link a C/C++ encoder, it is not an MIT- or Apache-licensed alternative. Review the GPL's conditions before integrating it into a redistributed application, especially a closed-source product.
+
+HEVC/H.265 technology may also be subject to patent licensing requirements, depending on jurisdiction and use. The software's copyright license does not itself grant all potentially necessary patent rights.
+
+For background on the formats and codec: [HEIF/HEIC](https://en.wikipedia.org/wiki/High_Efficiency_Image_File_Format), [BPG](https://bellard.org/bpg/), and [x265](https://github.com/videolan/x265).
