@@ -1109,8 +1109,8 @@ fn apply_transforms(frame: DecodedFrame, transforms: &[Transform]) -> DecodedFra
         f = match t {
             Transform::CleanAperture(clap) => apply_clean_aperture(f, clap),
             Transform::Mirror(m) => match m.axis {
-                0 => f.mirror_vertical(),
-                1 => f.mirror_horizontal(),
+                0 => f.mirror_horizontal(),
+                1 => f.mirror_vertical(),
                 _ => f,
             },
             Transform::Rotation(r) => match r.angle {

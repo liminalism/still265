@@ -193,6 +193,10 @@ full-range 8-bit case instead of forcing an RGB round trip. The decoder supports
 gray, 4:2:0, 4:2:2, and 4:4:4; 8/10-bit; in-loop filters; and non-CTU-aligned
 image sizes.
 
+HEIF `imir` axis 0 mirrors left/right and axis 1 mirrors top/bottom. The local
+decoder dispatch now follows those container semantics; the Android gallery's
+generated-HEIC regression exercises all ordered mirror/rotation combinations.
+
 ## Encoder architecture
 
 `still265` is similar to x265 where it matters for still-image coding, but it is
