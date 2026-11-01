@@ -3,7 +3,7 @@ project bpg-rs
 
 record bpg.observation.canvas-memory-reduction/1 : observation {
     title "Frameless WPP canvas cuts 50 MP peak working set roughly 4x"
-    state verified
+    state superseded
     scope [ path "crates/still265/src/encoder/**" ]
     statement """
         After canvas phase 3 (frameless WPP workers, eliminating per-worker
@@ -15,6 +15,39 @@ record bpg.observation.canvas-memory-reduction/1 : observation {
     observed_at git:0cfa2afe9836672aad0287609aee38f15515ce8f
     method instrumented
     watches [ "crates/still265/src/encoder/**" ]
+    author "dk"
+    created_at 2026-07-07
+    source {
+        kind legacy
+        path "docs/canvas-design.md"
+        excerpt """
+            50 MP peak working set 999 MB vs 3855 MB.
+            """
+    }
+}
+
+record bpg.observation.canvas-memory-reduction/2 : observation {
+    title "Frameless WPP canvas cuts 50 MP peak working set roughly 4x"
+    state verified
+    scope [ path "crates/still265/src/encoder/**" ]
+    statement """
+        After canvas phase 3 (frameless WPP workers, eliminating per-worker
+        private full-resolution `DecodedFrame` pixel planes in favor of a
+        row-strip buffer plus canvas left-edge self-capture): 50 MP peak
+        working set 999 MB vs 3855 MB under the prior per-worker frame
+        design, with -2.5...-5.4% wall at 50 MP and neutral...-2% at 12 MP.
+
+        A one-shot before/after measured at 0cfa2afe (2026-07-07). It records
+        the delta the canvas refactor bought; the absolute 999 MB figure
+        predates the WPP row-segment handoff scheduler (8ac8c249), the
+        hybrid-CPU worker cap (e656bbcf) and root-TU dedup (bae552ad), all of
+        which changed how many workers hold how much at once. Watches are
+        dropped: a completed measurement at a fixed commit cannot be falsified
+        by later commits.
+        """
+    observed_at git:0cfa2afe9836672aad0287609aee38f15515ce8f
+    method instrumented
+    supersedes [ @bpg.observation.canvas-memory-reduction/1 ]
     author "dk"
     created_at 2026-07-07
     source {
@@ -55,7 +88,7 @@ record bpg.observation.critical-review-5x-gap/1 : observation {
 
 record bpg.observation.ctx-evolve-chroma-gains/1 : observation {
     title "Context evolution + CU-header pricing + chroma modes: small, clean, cheap win"
-    state verified
+    state superseded
     scope [ path "crates/still265/src/encoder/**" ]
     statement """
         Architecture A/B on 14 native images (7 small + 7 large), QP sweep
@@ -77,6 +110,62 @@ record bpg.observation.ctx-evolve-chroma-gains/1 : observation {
             | all three on | -0.117% | -0.782% | +0.05% | +16.6% |
             """
     }
+}
+
+record bpg.observation.ctx-evolve-chroma-gains/2 : observation {
+    title "Context evolution + CU-header pricing + chroma modes: small, clean, cheap win"
+    state verified
+    scope [ path "crates/still265/src/encoder/**" ]
+    statement """
+        Architecture A/B on 14 native images (7 small + 7 large), QP sweep
+        24/28/32/36, decoded RGB PSNR: `CTX_EVOLVE=1` alone -0.168% Y BD /
+        -0.221% RGB BD / +2.8% time; `CU_HEADER_BITS=1` alone -0.002% Y /
+        -0.023% RGB / +1.3% time; `CHROMA_MODES=1` alone -0.012% Y / -0.623%
+        RGB / +13.9% time; all three on: -0.117% Y / -0.782% RGB / +16.6%
+        time.
+
+        A one-shot A/B measured at 4bc91bb9 (2026-07-03), before the canvas,
+        WPP-handoff, hybrid-cap and root-TU-dedup work reshaped the encoder.
+        It records what those three levers bought at that commit; it is not a
+        statement about their cost today. Watches are dropped for that reason
+        — a completed A/B at a fixed commit cannot be falsified by later
+        commits. Re-run the sweep rather than re-reading this record if the
+        numbers are needed for a present-day decision.
+        """
+    observed_at git:4bc91bb9d2ee6d51a8ebc41369f9304a1f13a7ff
+    method command
+    supersedes [ @bpg.observation.ctx-evolve-chroma-gains/1 ]
+    author "dk"
+    created_at 2026-07-03
+    source {
+        kind legacy
+        path "docs/handoff2.md"
+        excerpt """
+            | all three on | -0.117% | -0.782% | +0.05% | +16.6% |
+            """
+    }
+}
+
+record bpg.observation.external-path-dep-consumers/1 : observation {
+    title "still265 has external path-dep consumers the consolidation did not account for"
+    state verified
+    scope [ path "crates/still265/src/lib.rs" ]
+    statement """
+        This repository has external path-dependency consumers and nothing in the ledger recorded that, so the 0.6.0 consolidation was planned as if still265 were the only reader of its own crates. c8ebe3f deleted `crates/bpg-decode`, `bpg-encode`, `bpg-bitstream`, `bpg-format`, `bpg-image` and `bpg-hevc-decode` in favour of the copies vendored under `crates/still265/src/internal/`, which left three sibling repositories pointing at paths that no longer exist:
+
+        - `LegeOS/Cargo.toml:77` migrated correctly and is the template for the others: `bpg-decode = { package = "still265", path = "../bpg-rs/crates/still265", features = ["rayon"] }`.
+        - `openarc/crates/codecs/Cargo.toml:26` still names the deleted `crates/bpg-decode`; it is load-bearing, used from `crates/codecs/heic.rs` and `bpg_legacy.rs` for HEIF/ISOBMFF parsing and legacy `.bpg` archive entries.
+        - `image-viewer/Cargo.toml:18` has the same dead dependency, used from `src/lib.rs:12,180,186,229`. That repository has no AKR ledger and no owner.
+
+        The consolidation also narrowed the public API without anyone noticing, which is why openarc could not do the clean `package = "still265"` rename LegeOS did. The root re-export block at `crates/still265/src/lib.rs:74-76` exported `HeicImageInfo`, `decode_heic`, `decode_heic_to_frame` and `get_heic_image_info` from `internal::bpg_decode::heic`, but not `decode_heic_thumbnail`, which openarc imports — so openarc had to reach through `internal::` instead. `decode_heic_thumbnail` was already `pub` at `crates/still265/src/internal/bpg_decode/heic.rs:1729` and its signature uses only already-exported types (`PixelLayout`, `DecodeOutput`, `DecodeError`), so the omission was an oversight rather than a decision.
+
+        Fixed here by adding `decode_heic_thumbnail` to that `pub use` — a purely additive re-export of an already-public item, verified with `cargo check -p still265 --all-features`, which finished clean. That makes the `package = "still265"` rename sufficient for every known consumer. Repairing openarc's manifest is LEDGER-A's; image-viewer is unowned and still broken.
+
+        The standing lesson is the part worth keeping: deleting or renaming anything under `crates/` here is a cross-repository change, and `crates/still265/src/lib.rs`'s re-export block is the contract those repositories actually consume. Widening `internal::` visibility is not a substitute — a consumer reaching through `internal::` is a consumer that will break again.
+        """
+    observed_at git:ac004c44a17e1492e334428f45cb0083ea670b35
+    method observation
+    watches [ "crates/still265/src/lib.rs", "crates/still265/Cargo.toml" ]
 }
 
 record bpg.observation.heic-color-metadata-ignored/1 : observation {
@@ -124,7 +213,7 @@ record bpg.observation.heic-color-metadata-ignored/3 : observation {
 
 record bpg.observation.pivotal-bucket-comparison/1 : observation {
     title "still265 does fewer evaluations than x265 in every bucket, yet is slower"
-    state verified
+    state superseded
     scope [ path "crates/still265/**" ]
     statement """
         Per-CTU profiling comparison: RoughSA8D 336 (x265) vs 83 (still265)
@@ -149,9 +238,45 @@ record bpg.observation.pivotal-bucket-comparison/1 : observation {
     }
 }
 
+record bpg.observation.pivotal-bucket-comparison/2 : observation {
+    title "still265 does fewer evaluations than x265 in every bucket, yet is slower"
+    state verified
+    scope [ path "crates/still265/**" ]
+    statement """
+        Per-CTU profiling comparison: RoughSA8D 336 (x265) vs 83 (still265)
+        calls, 17x per-call cost; CheapRDO 1217 vs 620 calls, 4.3x per-call
+        cost; FullIntraRDO 336 vs 83 calls, 6x per-call cost; RDOQ 7109 vs
+        32 calls, 44x per-call cost. still265 does fewer evaluations than
+        x265 in every bucket, yet was ~2x slower at the time of this
+        profile - the gap is per-call cost, not search breadth.
+
+        This is the diagnosis that opened the speed-parity audit, profiled at
+        4e68042a (2026-06-28). The audit has since closed: the aggregate ratio
+        reached 1.016x at bae552ad (see
+        @bpg.observation.speed-parity-final-sweep), so the "~2x slower" figure
+        is history, while the structural finding — the gap is per-call cost,
+        not search breadth — is what the audit acted on. Watches are dropped:
+        a completed profile at a fixed commit cannot be falsified by later
+        commits.
+        """
+    observed_at git:4e68042a4b731a4f73096f3ccc0988631d789dce
+    method instrumented
+    supersedes [ @bpg.observation.pivotal-bucket-comparison/1 ]
+    author "dk"
+    created_at 2026-06-28
+    source {
+        kind legacy
+        path "docs/handoff.md"
+        excerpt """
+            still265 does fewer evaluations than x265 in every bucket, yet
+            is ~2x slower. The gap is per-call cost.
+            """
+    }
+}
+
 record bpg.observation.published-readme-was-untracked/1 : observation {
     title "still265 0.6.0 shipped a README that was not in version control"
-    state verified
+    state superseded
     scope [ path ".gitignore", path "crates/still265/**" ]
     statement """
         `.gitignore` ignores `*.md` wholesale to keep planning notes out of the repository, allowing only the root README, bpg-viewer's README and `docs/generated/**`. `crates/still265/README.md` is listed in the crate's Cargo `include` and was published with 0.6.0, but fell under the blanket rule, so it existed only in the working tree: a fresh clone could not reproduce the published package. Fixed at 1abb211 by giving it its own negation and committing it. Any future crate-level README, CHANGELOG or other published markdown will hit the same rule and needs the same treatment. `AGENTS.md` is likewise untracked, which appears deliberate.
@@ -161,9 +286,22 @@ record bpg.observation.published-readme-was-untracked/1 : observation {
     watches [ ".gitignore", "crates/*/Cargo.toml" ]
 }
 
+record bpg.observation.published-readme-was-untracked/2 : observation {
+    title "still265 0.6.0 shipped a README that was not in version control"
+    state verified
+    scope [ path ".gitignore", path "crates/still265/**" ]
+    statement """
+        `.gitignore` ignores `*.md` wholesale to keep planning notes out of the repository, allowing only the root README, bpg-viewer's README and `docs/generated/**`. `crates/still265/README.md` is listed in the crate's Cargo `include` and was published with 0.6.0, but fell under the blanket rule, so it existed only in the working tree: a fresh clone could not reproduce the published package. Fixed at 1abb211 by giving it its own negation and committing it. Re-checked at ac004c44: the negation is still line 25 of `.gitignore` and `git ls-files` reports the README tracked. Any future crate-level README, CHANGELOG or other published markdown will hit the same rule and needs the same treatment. `AGENTS.md` is likewise untracked, which appears deliberate.
+        """
+    observed_at git:ac004c44a17e1492e334428f45cb0083ea670b35
+    method command
+    watches [ ".gitignore" ]
+    supersedes [ @bpg.observation.published-readme-was-untracked/1 ]
+}
+
 record bpg.observation.rdoq-in-search-bdrate/1 : observation {
     title "RDOQ-in-search extension closes about half the small-set quality gap"
-    state verified
+    state superseded
     scope [ path "crates/still265/src/rdoq.rs" ]
     statement """
         BD-rate vs pre-change default, slow, 4 QPs, decoded PSNR: small set
@@ -186,9 +324,44 @@ record bpg.observation.rdoq-in-search-bdrate/1 : observation {
     }
 }
 
+record bpg.observation.rdoq-in-search-bdrate/2 : observation {
+    title "RDOQ-in-search extension closes about half the small-set quality gap"
+    state verified
+    scope [ path "crates/still265/src/rdoq.rs" ]
+    statement """
+        BD-rate vs pre-change default, slow, 4 QPs, decoded PSNR: small set
+        (7x 1024x768) Y -2.78% mean / -2.76% median, RGB -2.70%, time +46%;
+        large set (7x 12-50 MP) Y -1.45% mean / -1.53% median, RGB -1.40%,
+        time +26%. All 14 images improved on both axes.
+
+        A one-shot BD-rate A/B measured at 4bc91bb9 (2026-07-02) against the
+        then-current default. It records what the RDOQ-in-search extension
+        bought at that commit, not the cost of the lever today. Watches are
+        dropped: a completed A/B at a fixed commit cannot be falsified by later
+        commits. `crates/still265/src/rdoq.rs` has since changed twice — at
+        658b11fd (RDOQ pricing optimization) and at a26859b, which deleted the
+        test-only `rdoq_single_scan` wrapper and was verified bit-exact against
+        734674e — so re-run the sweep rather than re-reading this record if
+        present-day numbers are needed.
+        """
+    observed_at git:4bc91bb9d2ee6d51a8ebc41369f9304a1f13a7ff
+    method command
+    supersedes [ @bpg.observation.rdoq-in-search-bdrate/1 ]
+    author "dk"
+    created_at 2026-07-02
+    source {
+        kind legacy
+        path "docs/handoff2.md"
+        excerpt """
+            All 14 images improved on both axes. This closes roughly half of
+            the ~5% small-set gap to C in one lever.
+            """
+    }
+}
+
 record bpg.observation.simd-audit-work-buckets/1 : observation {
     title "SIMD readiness profile: LumaCheap dominates work buckets, ForwardXform dominates substages"
-    state verified
+    state superseded
     scope [ path "crates/still265/src/encoder/**" ]
     statement """
         Work buckets (18.632s wall inside StillSearch): LumaCheap 1,845,494
@@ -205,6 +378,46 @@ record bpg.observation.simd-audit-work-buckets/1 : observation {
     watches [ "crates/still265/src/encoder/**" ]
     review_after 2026-12-01
     supersedes [ @bpg.observation.slow-canonical-oracle-rejection/1 ]
+    author "dk"
+    created_at 2026-06-27
+    source {
+        kind legacy
+        path "docs/simd-audit.md"
+        excerpt """
+            This audit supersedes any older SIMD guidance that is not tied
+            to the current x265shape profile.
+            """
+    }
+}
+
+record bpg.observation.simd-audit-work-buckets/2 : observation {
+    title "SIMD readiness profile: LumaCheap dominates work buckets, ForwardXform dominates substages"
+    state verified
+    scope [ path "crates/still265/src/encoder/**" ]
+    statement """
+        Work buckets (18.632s wall inside StillSearch): LumaCheap 1,845,494
+        calls / 9.100s / 48.8%; LumaExact 245,863 / 4.066s / 21.8%;
+        RoughLuma 245,863 / 3.275s / 17.6%; ChromaTrial 1,493,464 / 1.640s /
+        8.8%; Rdoq 93,628 / 0.527s / 2.8%. Component substages:
+        ForwardXform 5.384s / 40.7%; ResidualPrice 3.524s / 26.6%; Predict
+        2.529s / 19.1%; Recon+Dist 1.069s / 8.1%; Quant+SDH 0.737s / 5.6%.
+        This audit supersedes any older SIMD guidance not tied to the
+        current x265shape profile.
+
+        Profiled at 4e68042a (2026-06-27), before the canvas, WPP-handoff,
+        hybrid-cap and root-TU-dedup refactors. The bucket shape is still the
+        best available map of where StillSearch spends its time, but the
+        absolute seconds are pre-refactor. `review_after` stays set: re-profile
+        before committing to a SIMD target, since
+        @bpg.question.residual-pricing-simd-path is still open and this record
+        is the profile it would be answered against. Watches are dropped — a
+        completed profile at a fixed commit cannot be falsified by later
+        commits; the periodic review is what keeps it honest.
+        """
+    observed_at git:4e68042a4b731a4f73096f3ccc0988631d789dce
+    method instrumented
+    review_after 2026-12-01
+    supersedes [ @bpg.observation.simd-audit-work-buckets/1 ]
     author "dk"
     created_at 2026-06-27
     source {
@@ -249,7 +462,7 @@ record bpg.observation.slow-canonical-oracle-rejection/1 : observation {
 
 record bpg.observation.speed-parity-final-sweep/1 : observation {
     title "Speed-parity progression: 1.9-2.5x down to 1.016x"
-    state verified
+    state superseded
     scope [ path "crates/still265/**" ]
     statement """
         Across the life of the speed-parity audit, the aggregate ratio vs
@@ -263,6 +476,49 @@ record bpg.observation.speed-parity-final-sweep/1 : observation {
     method command
     watches [ "crates/still265/src/**" ]
     supersedes [ @bpg.observation.critical-review-5x-gap/1 ]
+    author "dk"
+    created_at 2026-07-07
+    source {
+        kind legacy
+        path "docs/x265-speed-parity-audit.md"
+        excerpt """
+            Progression across the audit's life: 1.9-2.5x -> 1.32 -> 1.25 ->
+            1.14 -> 1.056 (cap) -> 1.040 -> 1.016 (dedup).
+            """
+    }
+}
+
+record bpg.observation.speed-parity-final-sweep/2 : observation {
+    title "Speed-parity progression: 1.9-2.5x down to 1.016x"
+    state verified
+    scope [ path "crates/still265/**" ]
+    statement """
+        Across the life of the speed-parity audit, the aggregate ratio vs
+        `bpgenc -m9` on the 7-image test-set-large sweep moved: 1.9-2.5x ->
+        1.32 -> 1.25 -> 1.14 -> 1.056 (hybrid cap) -> 1.040 -> 1.016 (root-TU
+        dedup, final). The ~5x figure from the earlier critical review was
+        measured on a different, smaller-effort comparison and does not
+        carry forward once Slow was reshaped to x265's tree/search shape.
+
+        This one keeps its watches on purpose: unlike the audit's other
+        measurements it is a claim about the encoder as it stands, and any
+        encoder change can invalidate it. The 1.016x figure was last measured
+        at bae552ad and has NOT been re-timed since. Three commits have touched
+        `crates/still265/src/**` in the meantime: 734674e (HEIC encode, additive),
+        6a96059 (vendoring the bpg-* crates; import-path rewrites) and a26859b
+        (the warnings cleanup, which deleted ~1550 lines of dead code and
+        restructured the AVX2 unsafe blocks for edition 2024). a26859b states it
+        was verified bit-exact against 734674e across {fast,slow} x {420,444} x
+        qp{22,32} — identical output bytes, but output equality is not timing
+        equality. Treat 1.016x as the last measured value, not a guaranteed
+        current one, and re-run the 7-image sweep before quoting it as
+        present-day parity.
+        """
+    observed_at git:bae552ad70f80b708a3a3014fe04b560fb24877c
+    method command
+    watches [ "crates/still265/src/**" ]
+    review_after 2026-12-01
+    supersedes [ @bpg.observation.speed-parity-final-sweep/1 ]
     author "dk"
     created_at 2026-07-07
     source {
@@ -310,7 +566,7 @@ record bpg.observation.still265-license-provenance/2 : observation {
 
 record bpg.observation.still265-license-provenance/3 : observation {
     title "still265 must be distributed under GPL-2.0-or-later"
-    state verified
+    state superseded
     scope [ path "crates/still265/**", path "libbpg/**", path "x265_4.1/**" ]
     statement """
         still265 contains documented ports of x265 code. The vendored x265 headers license that code under GPL version 2 or later. Therefore the published still265 package must use a GPL-2.0-or-later-compatible distribution license; it cannot truthfully be published as MIT or an MIT-equivalent without replacing or separately re-licensing the x265-derived portions.
@@ -322,9 +578,24 @@ record bpg.observation.still265-license-provenance/3 : observation {
     author "GitHub Uploader"
 }
 
+record bpg.observation.still265-license-provenance/4 : observation {
+    title "still265 must be distributed under GPL-2.0-or-later"
+    state verified
+    scope [ path "crates/still265/**", path "libbpg/**", path "x265_4.1/**" ]
+    statement """
+        still265 contains documented ports of x265 code. The vendored x265 headers license that code under GPL version 2 or later. Therefore the published still265 package must use a GPL-2.0-or-later-compatible distribution license; it cannot truthfully be published as MIT or an MIT-equivalent without replacing or separately re-licensing the x265-derived portions. Re-checked at ac004c44: `x265_4.1/` is still vendored, and the workspace package block declares `license = "GPL-2.0-or-later"` with `license-file = "x265_4.1/COPYING"`, which `crates/still265` inherits via `license.workspace = true`.
+        """
+    observed_at git:ac004c44a17e1492e334428f45cb0083ea670b35
+    method manual
+    watches [ "x265_4.1/**", "Cargo.toml", "crates/still265/Cargo.toml" ]
+    review_after 2027-06-01
+    supersedes [ @bpg.observation.still265-license-provenance/3 ]
+    author "GitHub Uploader"
+}
+
 record bpg.observation.wpp-idle-time/1 : observation {
     title "WPP wavefront idle time: 30% of thread time at 12 MP, 16% at 50 MP"
-    state verified
+    state superseded
     scope [ path "crates/still265/src/encoder/write.rs" ]
     statement """
         Instrumented WPP wavefront idle time shows about 30% of thread time
@@ -336,6 +607,45 @@ record bpg.observation.wpp-idle-time/1 : observation {
     method instrumented
     watches [ "crates/still265/src/encoder/write.rs" ]
     review_after 2026-12-01
+    author "dk"
+    created_at 2026-07-06
+    source {
+        kind legacy
+        path "docs/x265-speed-parity-audit.md"
+        excerpt """
+            30% of thread time idle at 12 MP (9.8 of 32 thread-s), 16% at
+            50 MP. The rest of the parallel gap is per-thread CPU inflation
+            (~1.6x vs single-thread run) from cache/bandwidth contention and
+            P/E-core heterogeneity.
+            """
+    }
+}
+
+record bpg.observation.wpp-idle-time/2 : observation {
+    title "WPP wavefront idle time: 30% of thread time at 12 MP, 16% at 50 MP"
+    state verified
+    scope [ path "crates/still265/src/encoder/write.rs" ]
+    statement """
+        Instrumented WPP wavefront idle time shows about 30% of thread time
+        idle at 12 MP (9.8 of 32 thread-seconds), 16% at 50 MP. The rest of
+        the parallel gap is per-thread CPU inflation (~1.6x vs single-thread
+        run) from cache/bandwidth contention and P/E-core heterogeneity.
+
+        This is a pre-fix baseline, not a description of the encoder today: it
+        was measured at 680d91e4 (2026-07-06), one day before the WPP
+        row-segment handoff scheduler (8ac8c249) and the hybrid-CPU worker cap
+        (e656bbcf) landed to attack exactly this idle time. Those two levers
+        carried the sweep from 1.14x to 1.040x. The figures stand as the
+        motivating measurement; they must not be quoted as current idle time
+        without a fresh `phase_wpp_wait_us` run. Watches are therefore dropped:
+        a completed measurement at a fixed commit cannot be falsified by later
+        commits, and the live claim that rests on it is
+        @bpg.assessment.parallel-efficiency-not-kernels.
+        """
+    observed_at git:680d91e41657fbb7dee13375d07e26b39a8a6b05
+    method instrumented
+    review_after 2026-12-01
+    supersedes [ @bpg.observation.wpp-idle-time/1 ]
     author "dk"
     created_at 2026-07-06
     source {

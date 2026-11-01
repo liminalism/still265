@@ -2,10 +2,10 @@ akr-lock 0.1
 project bpg-rs
 
 build {
-    tool "akr 0.5.0"
+    tool "akr 0.6.1"
     grammar "0.1"
     vocabulary "0.2"
-    source_graph "sha256:4a638356ac9dd23fe1aa3da575c1e83ab2d9d7adfab17595dead2068c15660f4"
+    source_graph "sha256:ab980bb1d4cb0ad735312def16b8485ef8a4fa62364cfb716b0ba329f86af406"
 }
 
 source ".akr/project.akr" {
@@ -14,7 +14,7 @@ source ".akr/project.akr" {
 }
 
 source ".akr/records/bpg/assessments.akr" {
-    hash "sha256:9bbee402c276cd98ec2023e6929fdacb1201f8bd9f02390f35a9b9777e7e56a1"
+    hash "sha256:00ebca8fdb648f672fd96e9889ad900800dda9bda3b6039f1ef9b3a6a4c06e8f"
     records 6
 }
 
@@ -39,8 +39,8 @@ source ".akr/records/bpg/milestones.akr" {
 }
 
 source ".akr/records/bpg/observations.akr" {
-    hash "sha256:b5aec54e6375eab19a22d48fd66cf623c0c8ced5cef84374b27674c32d3a0310"
-    records 16
+    hash "sha256:33a2eaa0a6d3dea45cd449174c1ad7cb55f86a0d494d8a92fc8434fef75e45b6"
+    records 26
 }
 
 source ".akr/records/bpg/papercuts.akr" {
@@ -64,7 +64,7 @@ source ".akr/records/bpg/terms.akr" {
 }
 
 source ".akr/records/bpg/work.akr" {
-    hash "sha256:9f8a8c9d3479d4fd4c053aadc906aade3a717dfb234ef10a22e127fa8f645d28"
+    hash "sha256:149c3f10aa0a91bf331f37dce340a5631be57e33d4baef2e8b5c5af229286e0c"
     records 10
 }
 
@@ -123,7 +123,7 @@ seal @bpg.assessment.headline-diagnosis/1 {
 
 seal @bpg.assessment.parallel-efficiency-not-kernels/1 {
     state verified
-    hash "sha256:d681c2691934781bdcd132c93fd42d013e37df497eb9ddfe3a1424440309681f"
+    hash "sha256:642aa3561f7bf29f008815fab3d13f0b03dda8b1439a4e5955851d63db0a3e03"
 }
 
 seal @bpg.assessment.rdoq-selection-refuted/1 {
@@ -138,7 +138,7 @@ seal @bpg.assessment.saliency-proposals-superseded/1 {
 
 seal @bpg.assessment.slow-canonical-switch-interpretation/1 {
     state verified
-    hash "sha256:7d23fd92c08063d43e96dd560d72a04e22338f086113f36b26dcd37341e2eb0a"
+    hash "sha256:3ae86c6bb41fa39c13b8995fa821050fc326aaaed08b27f53a2e41626f017a0d"
 }
 
 seal @bpg.assessment.wide-simd-predictor-refuted/1 {
@@ -347,8 +347,13 @@ seal @bpg.milestone.parity-root-tu-dedup/1 {
 }
 
 seal @bpg.observation.canvas-memory-reduction/1 {
+    state superseded
+    hash "sha256:9abdbdfca6e84f04ad7e44191bc99e0ba102333b324c530c5e912f29fefd31be"
+}
+
+seal @bpg.observation.canvas-memory-reduction/2 {
     state verified
-    hash "sha256:3a9f7f7ef43c95337664f437bed21aeed00456d7a6bb5716dcfc805fe45492ca"
+    hash "sha256:a0e204e86a043f83d8c2d1aea9b51bd8f698fa87c38889d0444f882be7f2b370"
 }
 
 seal @bpg.observation.critical-review-5x-gap/1 {
@@ -357,8 +362,18 @@ seal @bpg.observation.critical-review-5x-gap/1 {
 }
 
 seal @bpg.observation.ctx-evolve-chroma-gains/1 {
+    state superseded
+    hash "sha256:a9e93cbe0d0a09ae4f76fb6fb550cb9ed97db33761d27e7b1b7a8630095b3ac7"
+}
+
+seal @bpg.observation.ctx-evolve-chroma-gains/2 {
     state verified
-    hash "sha256:48e509b5c796290dc5a589a9518301163bf463ebe5d028ac627d6b95cb4ebcd0"
+    hash "sha256:9b72d1cff5444b6197831ceefceef6b214701dc278108716852a75cf1e06fc16"
+}
+
+seal @bpg.observation.external-path-dep-consumers/1 {
+    state verified
+    hash "sha256:909c305a9c7a21030afe606cc56bb14574fd8c17a646d79777c542dbbc58c925"
 }
 
 seal @bpg.observation.heic-color-metadata-ignored/1 {
@@ -377,23 +392,43 @@ seal @bpg.observation.heic-color-metadata-ignored/3 {
 }
 
 seal @bpg.observation.pivotal-bucket-comparison/1 {
+    state superseded
+    hash "sha256:5768dc2486744ec9fdc49b2a81254623362f0a6601332d82ec529ca2a9f56c0d"
+}
+
+seal @bpg.observation.pivotal-bucket-comparison/2 {
     state verified
-    hash "sha256:703614b6e347746e112e24c1edfb9f80f2219c2316677c740e94673b105d3cd0"
+    hash "sha256:3f2e1dd4c120d7c172c7c9013aee5fbbfaced85f129d1c54dfa529d034cf8fbc"
 }
 
 seal @bpg.observation.published-readme-was-untracked/1 {
+    state superseded
+    hash "sha256:b90d4871a4bb1c25566cce45c72d2cfad54c359250553e65b75efbae6b559a85"
+}
+
+seal @bpg.observation.published-readme-was-untracked/2 {
     state verified
-    hash "sha256:391ddf3352535457a1175b18f6d1ff636aa45717a9fa3d2f7077d87fa20196a2"
+    hash "sha256:8d8af8ae954e62832e8ea5992d111b3721eab1a86121ca5cbbb30403f3bae65f"
 }
 
 seal @bpg.observation.rdoq-in-search-bdrate/1 {
+    state superseded
+    hash "sha256:5acef75b72354698fd24e51fdebf74f49a68e5df91fbd59748edf872a30fafd0"
+}
+
+seal @bpg.observation.rdoq-in-search-bdrate/2 {
     state verified
-    hash "sha256:9ae5291290ed72cfb83b1c2664c68211fa73765b8829b6d0dab32b18e919fc96"
+    hash "sha256:e9e0b7955cab1d1c9e3485f872515d131b1a69e5fb0238d489eb5684ff967c48"
 }
 
 seal @bpg.observation.simd-audit-work-buckets/1 {
+    state superseded
+    hash "sha256:3adda5090d57b4a12e6e16acc3e921cbf0844060134f197bdfe13bcb633e3d5d"
+}
+
+seal @bpg.observation.simd-audit-work-buckets/2 {
     state verified
-    hash "sha256:a4e2661ecc2b78d2de5ed03a5311c8f4fab1217805e7bf1e00240c02e2db7816"
+    hash "sha256:3e05f0ec72e17039aeb7f0ff3a8ab200489fb28d3027883ecc1f6fd4acf983ac"
 }
 
 seal @bpg.observation.slow-canonical-oracle-rejection/1 {
@@ -402,8 +437,13 @@ seal @bpg.observation.slow-canonical-oracle-rejection/1 {
 }
 
 seal @bpg.observation.speed-parity-final-sweep/1 {
+    state superseded
+    hash "sha256:95cde11ad87bd4067001a262c90d7fec46a9369fbecbff52b4d4dd1f56f80cff"
+}
+
+seal @bpg.observation.speed-parity-final-sweep/2 {
     state verified
-    hash "sha256:8a918eb42d8cd3b120f60ed4e6f6126670470e36b4e87a13d856763177028ce0"
+    hash "sha256:cce2e3f95a0987376b484f6528d8c693ee2dc12686970fa5bd23d49fa4abdc68"
 }
 
 seal @bpg.observation.still265-license-provenance/1 {
@@ -417,13 +457,23 @@ seal @bpg.observation.still265-license-provenance/2 {
 }
 
 seal @bpg.observation.still265-license-provenance/3 {
+    state superseded
+    hash "sha256:aa11181aa5256b8b1ff44f3e79b9205bbe128e815c5ead8f41d64ae7e72127bd"
+}
+
+seal @bpg.observation.still265-license-provenance/4 {
     state verified
-    hash "sha256:d901a279314bca252c5f92344c0307fd3c545084364e89a18870517b3fefeeb9"
+    hash "sha256:6e19f71ffd82d5286ccb8e80f1a2e0e6ce99b2fa8c372fc68edc1810be55be2b"
 }
 
 seal @bpg.observation.wpp-idle-time/1 {
+    state superseded
+    hash "sha256:2fba60f0f23974d09c52eda355385116ea19335f64c72386c492d1b020664c94"
+}
+
+seal @bpg.observation.wpp-idle-time/2 {
     state verified
-    hash "sha256:b584a502792c46ade9b43946b4091793535e2363863c12d024c08c43946db694"
+    hash "sha256:638e14a595a296fce7c8b16f61d6813ef9accc80fedda5c33fa8fc113c825ddb"
 }
 
 seal @bpg.papercut.a-broad-rg-over-the-cargo-registry-for-zune/1 {

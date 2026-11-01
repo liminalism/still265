@@ -48,7 +48,7 @@ record bpg.assessment.parallel-efficiency-not-kernels/1 : assessment {
         """
     confidence high
     as_of git:e656bbcfc1320c49098d6566f37b680a3fe3456f
-    supported_by [ @bpg.observation.wpp-idle-time/1 ]
+    supported_by [ @bpg.observation.wpp-idle-time/2 ]
     author "dk"
     created_at 2026-07-07
     source {
@@ -135,7 +135,7 @@ record bpg.assessment.slow-canonical-switch-interpretation/1 : assessment {
         """
     confidence medium
     as_of git:4e68042a4b731a4f73096f3ccc0988631d789dce
-    supported_by [ @bpg.observation.simd-audit-work-buckets/1 ]
+    supported_by [ @bpg.observation.simd-audit-work-buckets/2 ]
     author "dk"
     created_at 2026-06-26
     source {
