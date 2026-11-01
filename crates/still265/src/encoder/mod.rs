@@ -610,12 +610,25 @@ pub fn encode_with_stats(
     config: &StillHevcConfig,
     src: Source<'_>,
 ) -> (Vec<u8>, DecodedFrame, EncodeStats) {
+    encode_with_stats_and_vui(config, src, None)
+}
+
+/// [`encode_with_stats`] with an optional HEVC VUI colour description.
+///
+/// `None` omits `video_signal_type`, which is what the syntax skeleton and
+/// direct [`encode`] callers do. Container encodes pass the image's nclx codes
+/// so the Annex-B SPS matches the HEIC `colr` box.
+pub fn encode_with_stats_and_vui(
+    config: &StillHevcConfig,
+    src: Source<'_>,
+    vui: Option<params::VuiColour>,
+) -> (Vec<u8>, DecodedFrame, EncodeStats) {
     // Two-pass AQ runs the encoder twice via its own driver; everything else is
-    // a single pass.
+    // a single pass. Both passes carry the same colour description.
     if crate::resolve_aq_mode(config).is_two_pass() && config.chroma != crate::ChromaFormat::Gray {
-        return encode_two_pass(config, src);
+        return encode_two_pass_with_vui(config, src, vui);
     }
-    let (bytes, frame, stats, _) = encode_inner(config, src, None, false);
+    let (bytes, frame, stats, _) = encode_inner(config, src, None, false, vui);
     (bytes, frame, stats)
 }
 
@@ -642,6 +655,7 @@ fn encode_inner(
     src: Source<'_>,
     aq_override: Option<Arc<crate::preanalysis::AqOffsetMap>>,
     collect_activity: bool,
+    vui: Option<params::VuiColour>,
 ) -> (Vec<u8>, DecodedFrame, EncodeStats, Option<QgMeasurements>) {
     let encode_start = std::time::Instant::now();
     if !matches!(config.bit_depth, 8 | 10 | 12) || config.width == 0 || config.height == 0 {
@@ -891,7 +905,11 @@ fn encode_inner(
 
     let mut out = Vec::new();
     nal::write_annexb_nal(&mut out, nal::NalType::Vps, &params::write_vps(config));
-    nal::write_annexb_nal(&mut out, nal::NalType::Sps, &params::write_sps(config));
+    nal::write_annexb_nal(
+        &mut out,
+        nal::NalType::Sps,
+        &params::write_sps_with_colour(config, vui),
+    );
     nal::write_annexb_nal(
         &mut out,
         nal::NalType::Pps,
@@ -919,11 +937,19 @@ pub fn encode_two_pass(
     config: &StillHevcConfig,
     src: Source<'_>,
 ) -> (Vec<u8>, DecodedFrame, EncodeStats) {
+    encode_two_pass_with_vui(config, src, None)
+}
+
+fn encode_two_pass_with_vui(
+    config: &StillHevcConfig,
+    src: Source<'_>,
+    vui: Option<params::VuiColour>,
+) -> (Vec<u8>, DecodedFrame, EncodeStats) {
     // Pass 1: uniform QP, collecting per-QG coded energy, bits, and SSE.
     let mut pass1 = config.clone();
     pass1.aq_mode = crate::AqMode::Off;
     pass1.adaptive_qp = false;
-    let (bytes_u, frame_u, stats_u, measurements) = encode_inner(&pass1, src, None, true);
+    let (bytes_u, frame_u, stats_u, measurements) = encode_inner(&pass1, src, None, true, vui);
 
     let (_mode, strength, clamp) = crate::resolve_aq(config);
     let map = measurements.and_then(|m| {
@@ -953,7 +979,7 @@ pub fn encode_two_pass(
     };
 
     // Pass 2: apply the measured AQ map.
-    let (bytes_a, frame_a, stats_a, _) = encode_inner(config, src, Some(map), false);
+    let (bytes_a, frame_a, stats_a, _) = encode_inner(config, src, Some(map), false, vui);
 
     if !two_pass_gate_enabled(config) {
         return (bytes_a, frame_a, stats_a);
@@ -1003,7 +1029,7 @@ pub fn encode_two_pass(
     } else {
         let mut pass3 = pass1.clone();
         pass3.qp = q3 as u8;
-        let (bytes_u3, frame_u3, _, _) = encode_inner(&pass3, src, None, false);
+        let (bytes_u3, frame_u3, _, _) = encode_inner(&pass3, src, None, false, vui);
         let q_u3 = quality(&frame_u3);
         let uniform_q_at_aq_rate =
             interp_log_rate(bytes_u.len(), q_u, bytes_u3.len(), q_u3, bytes_a.len());

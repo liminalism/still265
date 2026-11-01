@@ -72,7 +72,7 @@ pub mod transform;
 pub mod tu_diag;
 
 pub use crate::internal::bpg_decode::heic::{
-    HeicImageInfo, decode_heic, decode_heic_to_frame, get_heic_image_info,
+    HeicImageInfo, decode_heic, decode_heic_thumbnail, decode_heic_to_frame, get_heic_image_info,
 };
 pub use crate::internal::bpg_decode::{
     ContainerKind, DecodeError, DecodeOutput, DecoderConfig, ImageInfo, Limits, PixelLayout,
@@ -100,8 +100,11 @@ pub fn encode_bpg(
 
 /// Encode `image` as a complete HEIC file with standard tuning.
 ///
-/// `options` can attach a caller-supplied thumbnail, EXIF/XMP payloads, and
-/// display orientation.  The function does not resize or parse metadata.
+/// YCbCr-family 4:4:4 input is subsampled to 4:2:0 unless
+/// [`HeicEncodeOptions::preserve_chroma`] is set, so a phone can open the
+/// file. RGB and YCgCo stay 4:4:4. `options` can attach a caller-supplied
+/// thumbnail, EXIF/XMP payloads, and display orientation. The function does
+/// not resize or parse metadata.
 pub fn encode_heic(
     image: Image,
     encoder: &RustStillHevcEncoder,

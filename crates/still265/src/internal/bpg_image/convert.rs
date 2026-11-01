@@ -55,10 +55,13 @@ impl ColorConvertState {
         let mut c_0_25 = 0;
         let mut c_0_5 = 0;
         match color_space {
-            ColorSpace::YCbCr | ColorSpace::YCbCrBt709 | ColorSpace::YCbCrBt2020 => {
+            ColorSpace::YCbCr
+            | ColorSpace::YCbCrBt709
+            | ColorSpace::YCbCrBt2020
+            | ColorSpace::Srgb => {
                 let (k_r, k_b) = match color_space {
                     ColorSpace::YCbCr => (0.299, 0.114),
-                    ColorSpace::YCbCrBt709 => (0.2126, 0.0722),
+                    ColorSpace::YCbCrBt709 | ColorSpace::Srgb => (0.2126, 0.0722),
                     ColorSpace::YCbCrBt2020 => (0.2627, 0.0593),
                     ColorSpace::Rgb | ColorSpace::YCgCo => unreachable!(),
                 };
@@ -119,7 +122,10 @@ impl ColorConvertState {
         let (r, g, b) = (r.into(), g.into(), b.into());
         let shift = self.c_shift;
         match self.color_space {
-            ColorSpace::YCbCr | ColorSpace::YCbCrBt709 | ColorSpace::YCbCrBt2020 => {
+            ColorSpace::YCbCr
+            | ColorSpace::YCbCrBt709
+            | ColorSpace::YCbCrBt2020
+            | ColorSpace::Srgb => {
                 let [c0, c1, c2, c3, c4, c5, c6, c7, c8] = self.coeffs;
                 let y = clamp_pix(
                     (c0 * r + c1 * g + c2 * b + self.y_offset) >> shift,
@@ -228,5 +234,20 @@ mod tests {
         assert_eq!(cvt.rgb_to_planes(255u8, 0, 0), (64, 64, 255));
         assert_eq!(cvt.rgb_to_planes(0u8, 255, 0), (128, 255, 128));
         assert_eq!(cvt.rgb_to_planes(0u8, 0, 255), (64, 64, 1));
+    }
+
+    #[test]
+    fn srgb_uses_the_bt709_matrix() {
+        let srgb = ColorConvertState::new(8, 8, ColorSpace::Srgb, false);
+        let bt709 = ColorConvertState::new(8, 8, ColorSpace::YCbCrBt709, false);
+        for rgb in [(0u8, 0, 0), (255, 255, 255), (255, 0, 0), (12, 80, 200)] {
+            assert_eq!(
+                srgb.rgb_to_ycc(rgb.0, rgb.1, rgb.2),
+                bt709.rgb_to_ycc(rgb.0, rgb.1, rgb.2),
+                "{rgb:?}"
+            );
+        }
+        assert_eq!(ColorSpace::Srgb.nclx_codes(8), (1, 13, 1));
+        assert_eq!(ColorSpace::YCbCrBt709.nclx_codes(8), (1, 1, 1));
     }
 }

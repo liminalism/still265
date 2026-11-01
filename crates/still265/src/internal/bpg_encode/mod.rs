@@ -281,7 +281,7 @@ fn color_space_code_of(cs: ColorSpace) -> ColorSpaceCode {
         ColorSpace::YCbCr => ColorSpaceCode::YCbCr,
         ColorSpace::Rgb => ColorSpaceCode::Rgb,
         ColorSpace::YCgCo => ColorSpaceCode::YCgCo,
-        ColorSpace::YCbCrBt709 => ColorSpaceCode::YCbCrBt709,
+        ColorSpace::YCbCrBt709 | ColorSpace::Srgb => ColorSpaceCode::YCbCrBt709,
         ColorSpace::YCbCrBt2020 => ColorSpaceCode::YCbCrBt2020,
     }
 }

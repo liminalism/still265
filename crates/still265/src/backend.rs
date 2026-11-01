@@ -11,7 +11,8 @@ use crate::internal::bpg_hevc_decode::DecodedFrame;
 use crate::internal::bpg_image::{ChromaFormat, Image};
 
 use crate::effort::describe_effort;
-use crate::encoder::{EncodeStats, Source, encode_with_stats};
+use crate::encoder::{EncodeStats, Source, encode_with_stats_and_vui};
+use crate::params::VuiColour;
 use crate::{DeblockMode, Effort, SaoMode, StillHevcConfig};
 use std::sync::Mutex;
 
@@ -211,7 +212,9 @@ impl HevcEncoder for RustStillHevcEncoder {
             cr: image.planes.get(2).map_or(&[][..], |p| p.data.as_slice()),
         };
 
-        let (annexb, decoded, stats) = encode_with_stats(&config, src);
+        let vui =
+            VuiColour::from_color_space(image.color_space, image.bit_depth, image.limited_range);
+        let (annexb, decoded, stats) = encode_with_stats_and_vui(&config, src, Some(vui));
         *self
             .last_stats
             .lock()

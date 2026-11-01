@@ -149,6 +149,9 @@ enum CsArg {
     Ycgco,
     Bt709,
     Bt2020,
+    /// Already-encoded sRGB. BT.709 matrix, IEC 61966-2-1 transfer.
+    #[value(name = "srgb")]
+    Srgb,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -273,7 +276,10 @@ struct EncodeArgs {
     #[arg(long = "no-deblock")]
     no_deblock: bool,
 
-    /// Color space.
+    /// Color space of the input samples. The default is BT.601 YCbCr, which
+    /// keeps JPEG YCbCr passthrough. PNG and other sRGB inputs should pass
+    /// `--color-space srgb` (BT.709 matrix, IEC 61966-2-1 transfer). Samples
+    /// are not linearized.
     #[arg(long = "color-space", value_enum, default_value_t = CsArg::Ycbcr)]
     color_space: CsArg,
 
@@ -824,6 +830,9 @@ fn encode_output(
                     exif: side_data.exif.clone(),
                     xmp: side_data.xmp.clone(),
                     orientation: side_data.orientation,
+                    // `--format` already selected chroma, including an explicit
+                    // 4:4:4. The library default would subsample that to 4:2:0.
+                    preserve_chroma: true,
                 },
             )?)
         }
@@ -905,6 +914,7 @@ fn run_encode(args: &EncodeArgs) -> Result<(), Box<dyn std::error::Error>> {
         CsArg::Ycgco => ColorSpace::YCgCo,
         CsArg::Bt709 => ColorSpace::YCbCrBt709,
         CsArg::Bt2020 => ColorSpace::YCbCrBt2020,
+        CsArg::Srgb => ColorSpace::Srgb,
     };
     let auto_gray = args.format.is_none() && is_gray_image(&img);
     let requested_format = args.format.unwrap_or(if auto_gray {
@@ -914,12 +924,7 @@ fn run_encode(args: &EncodeArgs) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Format::Yuv420
     });
-    if requested_format == Format::Gray
-        && !matches!(
-            color_space,
-            ColorSpace::YCbCr | ColorSpace::YCbCrBt709 | ColorSpace::YCbCrBt2020
-        )
-    {
+    if requested_format == Format::Gray && !color_space.is_ycbcr_family() {
         return Err("gray images must use a YCbCr-family color space".into());
     }
     if matches!(color_space, ColorSpace::Rgb | ColorSpace::YCgCo)

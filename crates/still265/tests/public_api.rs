@@ -16,7 +16,7 @@ fn image() -> Image {
             ]
         })
         .collect();
-    Image::from_rgb8(&rgb, width, height, ColorSpace::YCbCrBt709, false, 8)
+    Image::from_rgb8(&rgb, width, height, ColorSpace::Srgb, false, 8)
 }
 
 #[test]

@@ -29,7 +29,7 @@ use still265::{
 
 let (width, height) = (2, 2);
 let rgb = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
-let image = Image::from_rgb8(&rgb, width, height, ColorSpace::YCbCrBt709, false, 8);
+let image = Image::from_rgb8(&rgb, width, height, ColorSpace::Srgb, false, 8);
 let encoder = RustStillHevcEncoder::new(Effort::Slow);
 
 let heic = encode_heic(image, &encoder, 28, HeicEncodeOptions::default())?;
@@ -37,6 +37,13 @@ let decoded = decode_heic(&heic, PixelLayout::Rgba8)?;
 assert_eq!((decoded.width, decoded.height), (width, height));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+`ColorSpace::Srgb` tags samples that are already sRGB-encoded: the BT.709
+matrix, and IEC 61966-2-1 transfer. The helper does not linearize them.
+`encode_heic` subsamples YCbCr-family 4:4:4 to 4:2:0 unless
+`HeicEncodeOptions::preserve_chroma` is set, so the default file uses the
+`heic` brand. RGB, YCgCo, 4:2:2, and preserved 4:4:4 use major brand `mif1`
+and do not claim `heic` or `heix`.
 
 `Image` is the in-memory input type. Construct it from RGB/RGBA/luma data, or
 from your own planar YCbCr pipeline. `qp` is the HEVC constant quantizer in the

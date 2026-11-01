@@ -32,11 +32,41 @@ pub enum ChromaFormat {
 /// Output color space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorSpace {
+    /// BT.601 (SMPTE 170M) matrix, primaries, and transfer. nclx `(6, 6, 6)`.
     YCbCr,
     Rgb,
     YCgCo,
+    /// BT.709 matrix, primaries, and transfer. nclx `(1, 1, 1)`.
     YCbCrBt709,
     YCbCrBt2020,
+    /// sRGB stills: BT.709 matrix and primaries, IEC 61966-2-1 transfer.
+    /// nclx `(1, 13, 1)`. The samples are the same matrix as [`Self::YCbCrBt709`];
+    /// only the signalled transfer differs, because the RGB values are already
+    /// sRGB-encoded.
+    Srgb,
+}
+
+impl ColorSpace {
+    /// YCbCr matrices that can be stored as 4:2:0. RGB and YCgCo cannot.
+    pub fn is_ycbcr_family(self) -> bool {
+        matches!(
+            self,
+            ColorSpace::YCbCr | ColorSpace::YCbCrBt709 | ColorSpace::YCbCrBt2020 | ColorSpace::Srgb
+        )
+    }
+
+    /// `(colour_primaries, transfer_characteristics, matrix_coefficients)` for
+    /// an HEIC `colr`/`nclx` box and the matching HEVC VUI colour description.
+    pub fn nclx_codes(self, bit_depth: u8) -> (u16, u16, u16) {
+        match self {
+            ColorSpace::YCbCr => (6, 6, 6),
+            ColorSpace::YCbCrBt709 => (1, 1, 1),
+            ColorSpace::YCbCrBt2020 => (9, if bit_depth <= 10 { 14 } else { 15 }, 9),
+            ColorSpace::Srgb => (1, 13, 1),
+            ColorSpace::Rgb => (1, 13, 0),
+            ColorSpace::YCgCo => (1, 13, 8),
+        }
+    }
 }
 
 /// A decoded/converted image ready for encoding: `width`/`height` are the
@@ -69,11 +99,8 @@ impl Image {
         bit_depth: u8,
     ) -> Self {
         assert!(
-            matches!(
-                color_space,
-                ColorSpace::YCbCr | ColorSpace::YCbCrBt709 | ColorSpace::YCbCrBt2020
-            ),
-            "gray BPG images use a YCbCr-family color space"
+            color_space.is_ycbcr_family(),
+            "gray images use a YCbCr-family color space"
         );
         Self::from_luma_pixels(
             width,
@@ -98,11 +125,8 @@ impl Image {
         bit_depth: u8,
     ) -> Self {
         assert!(
-            matches!(
-                color_space,
-                ColorSpace::YCbCr | ColorSpace::YCbCrBt709 | ColorSpace::YCbCrBt2020
-            ),
-            "gray BPG images use a YCbCr-family color space"
+            color_space.is_ycbcr_family(),
+            "gray images use a YCbCr-family color space"
         );
         Self::from_luma_pixels(
             width,

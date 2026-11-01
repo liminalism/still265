@@ -5,7 +5,7 @@
 //! implements the compact, item-based still-image subset rather than the timed
 //! track machinery used for video.
 
-use crate::internal::bpg_image::{ChromaFormat, ColorSpace, Image};
+use crate::internal::bpg_image::{ChromaFormat, Image};
 
 use crate::internal::bpg_encode::{
     EncodeError, EncodedHevcStill, EncoderTuning, HevcEncoder, encode_annexb_still,
@@ -39,6 +39,11 @@ pub struct HeicEncodeOptions {
     /// A complete UTF-8 XMP packet.
     pub xmp: Option<Vec<u8>>,
     pub orientation: ImageOrientation,
+    /// Keep a YCbCr-family 4:4:4 image at 4:4:4. The default subsamples it to
+    /// 4:2:0 so the file can use the `heic` brand. RGB and YCgCo are never
+    /// subsampled. 4:4:4 and 4:2:2 files use major brand `mif1` and do not
+    /// claim `heic` or `heix`; phone hardware decoders do not support them.
+    pub preserve_chroma: bool,
 }
 
 /// Encode one image and optional associated items to a complete HEIC file.
@@ -50,13 +55,27 @@ pub fn encode_heic_still_image(
     tuning: EncoderTuning,
     mut options: HeicEncodeOptions,
 ) -> Result<Vec<u8>, EncodeError> {
+    let image = apply_default_chroma(image, options.preserve_chroma);
     let main = encode_annexb_still(image, backend, qp, compress_level, tuning.clone())?;
     let thumbnail = options
         .thumbnail
         .take()
+        .map(|thumb| apply_default_chroma(thumb, options.preserve_chroma))
         .map(|thumb| encode_annexb_still(thumb, backend, qp, compress_level, tuning))
         .transpose()?;
     package_heic(main, thumbnail, options)
+}
+
+/// YCbCr-family 4:4:4 becomes 4:2:0 unless the caller opted out. JPEG chroma
+/// siting (`h_phase = 1`) matches the CLI and the BPG pixel-format choice.
+fn apply_default_chroma(mut image: Image, preserve_chroma: bool) -> Image {
+    if !preserve_chroma
+        && image.chroma_format == ChromaFormat::Yuv444
+        && image.color_space.is_ycbcr_family()
+    {
+        image.subsample_to_420(1);
+    }
+    image
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +89,6 @@ struct CodedItem {
     encoded: EncodedHevcStill,
     hvcc: Vec<u8>,
     payload: Vec<u8>,
-    profile_idc: u8,
 }
 
 #[derive(Debug)]
@@ -103,11 +121,7 @@ fn package_heic(
     let main = prepare_coded_item(main)?;
     let thumbnail = thumbnail.map(prepare_coded_item).transpose()?;
 
-    let major_brand = if matches!(main.profile_idc, 1 | 3) {
-        *b"heic"
-    } else {
-        *b"heix"
-    };
+    let major_brand = major_brand_for(&main);
     let ftyp = file_type_box(major_brand)?;
 
     let mut items = Vec::new();
@@ -234,7 +248,7 @@ fn prepare_coded_item(encoded: EncodedHevcStill) -> Result<CodedItem, EncodeErro
     let vps = exactly_one(&nals, 32, "VPS")?;
     let sps = exactly_one(&nals, 33, "SPS")?;
     let pps = exactly_one(&nals, 34, "PPS")?;
-    let (hvcc, profile_idc) = build_hvcc(vps, sps, pps, &encoded)?;
+    let (hvcc, _profile_idc) = build_hvcc(vps, sps, pps, &encoded)?;
 
     let mut payload = Vec::new();
     for nal in nals
@@ -254,7 +268,6 @@ fn prepare_coded_item(encoded: EncodedHevcStill) -> Result<CodedItem, EncodeErro
         encoded,
         hvcc,
         payload,
-        profile_idc,
     })
 }
 
@@ -402,8 +415,7 @@ fn append_coded_properties(
     pixi.extend(std::iter::repeat(item.encoded.bit_depth).take(channels as usize));
     push_property(all, &mut assoc, make_box(*b"pixi", pixi)?, false)?;
 
-    let (primaries, transfer, matrix) =
-        nclx_codes(item.encoded.color_space, item.encoded.bit_depth);
+    let (primaries, transfer, matrix) = item.encoded.color_space.nclx_codes(item.encoded.bit_depth);
     let mut colr = Vec::with_capacity(11);
     colr.extend_from_slice(b"nclx");
     colr.extend_from_slice(&primaries.to_be_bytes());
@@ -466,13 +478,15 @@ fn orientation_properties(orientation: ImageOrientation) -> Result<Vec<Vec<u8>>,
     }
 }
 
-fn nclx_codes(color: ColorSpace, bit_depth: u8) -> (u16, u16, u16) {
-    match color {
-        ColorSpace::YCbCr => (6, 6, 6),
-        ColorSpace::YCbCrBt709 => (1, 1, 1),
-        ColorSpace::YCbCrBt2020 => (9, if bit_depth <= 10 { 14 } else { 15 }, 9),
-        ColorSpace::Rgb => (1, 13, 0),
-        ColorSpace::YCgCo => (1, 13, 8),
+/// `heic` is 8-bit 4:2:0 (Main Still Picture). `heix` is 10-bit 4:2:0.
+/// Everything else, including 4:4:4, 4:2:2, 12-bit, and gray, is structural
+/// `mif1` only: `heix` means Main 10, and claiming it for 4:4:4 makes Apple
+/// decode the file as the wrong profile.
+fn major_brand_for(item: &CodedItem) -> [u8; 4] {
+    match (item.encoded.chroma_format, item.encoded.bit_depth) {
+        (ChromaFormat::Yuv420, 8) => *b"heic",
+        (ChromaFormat::Yuv420, 10) => *b"heix",
+        _ => *b"mif1",
     }
 }
 
@@ -490,7 +504,9 @@ fn file_type_box(major: [u8; 4]) -> Result<Vec<u8>, EncodeError> {
     payload.extend_from_slice(&major);
     payload.extend_from_slice(&0u32.to_be_bytes());
     payload.extend_from_slice(b"mif1");
-    payload.extend_from_slice(&major);
+    if major != *b"mif1" {
+        payload.extend_from_slice(&major);
+    }
     make_box(*b"ftyp", payload)
 }
 

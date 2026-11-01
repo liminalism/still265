@@ -5,10 +5,13 @@
 //! `bpg-hevc-decode::hevc::params`. Constant choices (profile/level, AMP,
 //! etc.) are anchored to a real x265 BPG-still-image encode, dumped via
 //! `tests/dump_oracle_params.rs` from
-//! `oracle/out/checkerboard__420_8bit_qp24.hevc`. The SPS VUI omits
-//! `video_signal_type_present_flag` (colour info travels in the BPG
-//! container header instead), matching that oracle stream and satisfying
-//! `crate::internal::bpg_hevc::ModifiedSps::rewrite_sps`'s preconditions.
+//! `oracle/out/checkerboard__420_8bit_qp24.hevc`. [`write_sps`] omits
+//! `video_signal_type_present_flag`, matching that oracle stream and the
+//! byte-stable syntax skeleton. [`write_sps_with_colour`] writes the same
+//! colour description the HEIC `colr`/`nclx` box carries.
+//! `crate::internal::bpg_hevc::ModifiedSps::rewrite_sps` skips those bits:
+//! the modified SPS does not store them, and BPG decode rebuilds VUI from
+//! the BPG header.
 //!
 //! Phase 3 simplifications relative to that oracle stream (each chosen so
 //! the slice-segment-header writer in `slice.rs` doesn't need to handle the
@@ -363,6 +366,112 @@ mod tests {
         // A square CTB field with 4 cores should pick 2x2, not 4x1/1x4.
         assert_eq!(super::auto_tile_dims(24, 24, 4, 6), Some((2, 2)));
     }
+
+    /// Read `video_signal_type` out of an 8-bit 4:2:0 SPS (Main Still Picture,
+    /// whose constraint flags are 44 zero bits).
+    fn read_signalled_colour(rbsp: &[u8]) -> (bool, u32, u32, u32) {
+        let mut r = BitReader::new(rbsp);
+        let ue = |r: &mut BitReader| r.read_ue_golomb().unwrap();
+        r.read_bits(4 + 3 + 1); // vps id, max sub-layers, nesting
+        let profile_idc = {
+            r.read_bits(2 + 1);
+            r.read_bits(5)
+        };
+        assert_eq!(profile_idc, 3, "walker is for 8-bit 4:2:0 only");
+        r.skip_bits(32 + 4 + 44 + 8); // compatibility, source flags, constraints, level
+        ue(&mut r); // sps id
+        let chroma = ue(&mut r);
+        assert_eq!(chroma, 1);
+        ue(&mut r); // width
+        ue(&mut r); // height
+        assert_eq!(r.read_bits(1), 0); // conformance window
+        ue(&mut r); // bit depth luma
+        ue(&mut r); // bit depth chroma
+        ue(&mut r); // log2_max_poc_lsb_minus4
+        assert_eq!(r.read_bits(1), 0); // sub-layer ordering
+        ue(&mut r);
+        ue(&mut r);
+        ue(&mut r);
+        ue(&mut r); // min cb
+        ue(&mut r); // diff max cb
+        ue(&mut r); // min tb
+        ue(&mut r); // diff tb
+        ue(&mut r); // hierarchy inter
+        ue(&mut r); // hierarchy intra
+        r.read_bits(1); // scaling list
+        r.read_bits(1); // amp
+        r.read_bits(1); // sao
+        assert_eq!(r.read_bits(1), 0); // pcm
+        ue(&mut r); // st rps
+        r.read_bits(1); // long term
+        r.read_bits(1); // temporal mvp
+        r.read_bits(1); // strong intra
+        assert_eq!(r.read_bits(1), 1); // vui present
+        assert_eq!(r.read_bits(1), 0); // aspect
+        assert_eq!(r.read_bits(1), 0); // overscan
+        assert_eq!(r.read_bits(1), 1); // video_signal_type_present
+        assert_eq!(r.read_bits(3), 5); // video_format
+        let full_range = r.read_bits(1) != 0;
+        assert_eq!(r.read_bits(1), 1); // colour_description_present
+        let primaries = r.read_bits(8);
+        let transfer = r.read_bits(8);
+        let matrix = r.read_bits(8);
+        (full_range, primaries, transfer, matrix)
+    }
+
+    fn msps_of(config: &StillHevcConfig, colour: Option<VuiColour>) -> Vec<u8> {
+        let mut annexb = Vec::new();
+        crate::nal::write_annexb_nal(&mut annexb, crate::nal::NalType::Vps, &write_vps(config));
+        crate::nal::write_annexb_nal(
+            &mut annexb,
+            crate::nal::NalType::Sps,
+            &write_sps_with_colour(config, colour),
+        );
+        crate::internal::bpg_hevc::ModifiedSps::from_hevc_stream(&annexb)
+            .expect("rewrite_sps accepts this SPS")
+            .0
+            .bytes
+    }
+
+    #[test]
+    fn vui_colour_round_trips_and_bpg_rewrite_skips_it() {
+        let config = test_config(crate::DeblockMode::Off);
+        let plain = write_sps(&config);
+        let parsed = crate::internal::bpg_hevc_decode::hevc::params::parse_sps(&plain).unwrap();
+        assert!(!parsed.video_full_range_flag);
+        assert_eq!(parsed.matrix_coeffs, 2);
+
+        let srgb = VuiColour::from_color_space(crate::ColorSpace::Srgb, 8, false);
+        assert_eq!(
+            (
+                srgb.colour_primaries,
+                srgb.transfer_characteristics,
+                srgb.matrix_coeffs
+            ),
+            (1, 13, 1)
+        );
+        assert!(srgb.full_range);
+        let coloured = write_sps_with_colour(&config, Some(srgb));
+        let parsed = crate::internal::bpg_hevc_decode::hevc::params::parse_sps(&coloured).unwrap();
+        assert!(parsed.video_full_range_flag);
+        assert_eq!(parsed.matrix_coeffs, 1);
+        assert_eq!(read_signalled_colour(&coloured), (true, 1, 13, 1));
+        assert_eq!(msps_of(&config, None), msps_of(&config, Some(srgb)));
+
+        let limited = VuiColour::from_color_space(crate::ColorSpace::YCbCr, 8, true);
+        let limited_sps = write_sps_with_colour(&config, Some(limited));
+        let parsed =
+            crate::internal::bpg_hevc_decode::hevc::params::parse_sps(&limited_sps).unwrap();
+        assert!(!parsed.video_full_range_flag);
+        assert_eq!(parsed.matrix_coeffs, 6);
+        assert_eq!(read_signalled_colour(&limited_sps), (false, 6, 6, 6));
+
+        // Profile 4 (4:4:4) uses a different constraint-flag layout that the
+        // rewriter still skips as 44 bits. Colour must not desynchronize it.
+        let mut rext = config.clone();
+        rext.chroma = ChromaFormat::Yuv444;
+        assert_eq!(msps_of(&rext, None), msps_of(&rext, Some(srgb)));
+    }
 }
 
 /// `chroma_format_idc` per H.265 Table 6-1.
@@ -402,10 +511,45 @@ fn level_idc(config: &StillHevcConfig) -> u32 {
     186 // Level 6.2; callers still apply their own allocation limits.
 }
 
+/// HEVC `video_signal_type` colour description. The same three codes as
+/// [`crate::ColorSpace::nclx_codes`], plus the full-range flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VuiColour {
+    pub full_range: bool,
+    pub colour_primaries: u8,
+    pub transfer_characteristics: u8,
+    pub matrix_coeffs: u8,
+}
+
+impl VuiColour {
+    /// Colour description for `color` at `bit_depth`. `limited_range` selects
+    /// the legal-range flag; the samples themselves are not converted.
+    pub fn from_color_space(color: crate::ColorSpace, bit_depth: u8, limited_range: bool) -> Self {
+        let (primaries, transfer, matrix) = color.nclx_codes(bit_depth);
+        Self {
+            full_range: !limited_range,
+            colour_primaries: primaries as u8,
+            transfer_characteristics: transfer as u8,
+            matrix_coeffs: matrix as u8,
+        }
+    }
+}
+
+/// `seq_parameter_set_rbsp()` (H.265 7.3.2.2) with no colour description.
+///
+/// Syntax-skeleton and byte-stable callers use this. Real encodes that have
+/// an image colour space use [`write_sps_with_colour`].
+pub fn write_sps(config: &StillHevcConfig) -> Vec<u8> {
+    write_sps_with_colour(config, None)
+}
+
 /// `seq_parameter_set_rbsp()` (H.265 7.3.2.2), single-layer / single
 /// sub-layer, no scaling lists / PCM / long-term ref pics / short-term ref
 /// pic sets. Field order mirrors `parse_sps` exactly.
-pub fn write_sps(config: &StillHevcConfig) -> Vec<u8> {
+///
+/// `colour` writes `video_signal_type` (`video_format = 5`, unspecified).
+/// `None` omits it, which is what [`write_sps`] does.
+pub fn write_sps_with_colour(config: &StillHevcConfig, colour: Option<VuiColour>) -> Vec<u8> {
     let mut w = BitWriter::new();
 
     w.write_bits(4, 0); // sps_video_parameter_set_id
@@ -465,13 +609,25 @@ pub fn write_sps(config: &StillHevcConfig) -> Vec<u8> {
     w.write_bit(1); // sps_temporal_mvp_enabled_flag
     w.write_bit(1); // strong_intra_smoothing_enabled_flag
 
-    // VUI: no video_signal_type (colour info travels in the BPG container
-    // header, not the SPS) — this matches x265's BPG-still-image SPS, which
-    // is the profile `crate::internal::bpg_hevc::ModifiedSps::rewrite_sps` accepts.
+    // VUI. `None` omits video_signal_type so the syntax skeleton stays
+    // byte-stable with the x265 BPG-still SPS. `Some` writes the same codes
+    // as the HEIC nclx box. BPG rewrite skips this block; it does not copy it
+    // into the modified SPS.
     w.write_bit(1); // vui_parameters_present_flag
     w.write_bit(0); // aspect_ratio_info_present_flag
     w.write_bit(0); // overscan_info_present_flag
-    w.write_bit(0); // video_signal_type_present_flag
+    match colour {
+        None => w.write_bit(0), // video_signal_type_present_flag
+        Some(colour) => {
+            w.write_bit(1); // video_signal_type_present_flag
+            w.write_bits(3, 5); // video_format = unspecified
+            w.write_bit(colour.full_range as u32);
+            w.write_bit(1); // colour_description_present_flag
+            w.write_bits(8, colour.colour_primaries as u32);
+            w.write_bits(8, colour.transfer_characteristics as u32);
+            w.write_bits(8, colour.matrix_coeffs as u32);
+        }
+    }
 
     // Close out vui_parameters() per H.265 E.2.1 so a conformant decoder
     // (e.g. stock `bpgdec`/libde265, which reads the full VUI rather than

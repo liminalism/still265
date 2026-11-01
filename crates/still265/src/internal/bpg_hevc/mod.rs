@@ -325,9 +325,17 @@ impl ModifiedSps {
 
             let video_signal_type_present_flag = gb.read_bits(1);
             if video_signal_type_present_flag != 0 {
-                return Err(HevcError::UnsupportedFeature {
-                    what: "video_signal_type_present_flag != 0",
-                });
+                // Native encodes carry the same colour description as the HEIC
+                // nclx box. The modified SPS does not store it; BPG rebuilds
+                // VUI from the container header. Skip the bits and keep going.
+                gb.skip_bits(3); // video_format
+                gb.skip_bits(1); // video_full_range_flag
+                let colour_description_present_flag = gb.read_bits(1);
+                if colour_description_present_flag != 0 {
+                    gb.skip_bits(8); // colour_primaries
+                    gb.skip_bits(8); // transfer_characteristics
+                    gb.skip_bits(8); // matrix_coeffs
+                }
             }
             let chroma_loc_info_present_flag = gb.read_bits(1);
             if chroma_loc_info_present_flag != 0 {
