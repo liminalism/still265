@@ -36,7 +36,7 @@ record bpg.papercut.repository-guidance-spells-the-context/1 : papercut {
 
 record bpg.papercut.running-akr-get-format-json-on-a-small/1 : papercut {
     title "Running 'akr get ... --format json' on a small milestone timed out…"
-    state verified
+    state superseded
     statement """
         Running 'akr get ... --format json' on a small milestone timed out after 14 seconds, while the text form completed; JSON retrieval unexpectedly blocks schema-oriented setup.
         """
@@ -45,13 +45,39 @@ record bpg.papercut.running-akr-get-format-json-on-a-small/1 : papercut {
     created_at 2026-08-10
 }
 
+record bpg.papercut.running-akr-get-format-json-on-a-small/2 : papercut {
+    title "Running 'akr get ... --format json' on a small milestone timed out…"
+    state verified
+    statement """
+        Running 'akr get ... --format json' on a small milestone timed out after 14 seconds, while the text form completed; JSON retrieval unexpectedly blocks schema-oriented setup.
+        """
+    observed_at git:d8ad6a2f5506c0db91ab6417744886a929049638
+    closed_at 2026-12-06
+    supersedes [ @bpg.papercut.running-akr-get-format-json-on-a-small/1 ]
+    author "codex"
+    created_at 2026-08-10
+}
+
 record bpg.papercut.task-brief-for-a-historical-port-asked-for-docs/1 : papercut {
+    title "Task brief for a historical port asked for…"
+    state superseded
+    statement """
+        Task brief for a historical port asked for docs/generated/DECISION-HISTORY.md alongside ROADMAP.md to read as the development story, but this akr 0.1.0 build only implements the roadmap and papercuts view renderers -- decision-history, current-state, active-work, review-required, and open-questions all fail with AKR-E003 'the X renderer arrives with a later phase'. akr build and akr check --views-current silently treat the unimplemented views as vacuously current instead of warning, so the gap is only visible by running akr view <name> directly. Worth a note in the CLI help or check output that these renderers are stubs in 0.1.0.
+        """
+    observed_at git:fdc89eb2143ec53f48a9376e95aac45c94993f97
+    author "sonnet"
+    created_at 2026-08-05
+}
+
+record bpg.papercut.task-brief-for-a-historical-port-asked-for-docs/2 : papercut {
     title "Task brief for a historical port asked for…"
     state verified
     statement """
         Task brief for a historical port asked for docs/generated/DECISION-HISTORY.md alongside ROADMAP.md to read as the development story, but this akr 0.1.0 build only implements the roadmap and papercuts view renderers -- decision-history, current-state, active-work, review-required, and open-questions all fail with AKR-E003 'the X renderer arrives with a later phase'. akr build and akr check --views-current silently treat the unimplemented views as vacuously current instead of warning, so the gap is only visible by running akr view <name> directly. Worth a note in the CLI help or check output that these renderers are stubs in 0.1.0.
         """
     observed_at git:fdc89eb2143ec53f48a9376e95aac45c94993f97
+    closed_at 2026-12-06
+    supersedes [ @bpg.papercut.task-brief-for-a-historical-port-asked-for-docs/1 ]
     author "sonnet"
     created_at 2026-08-05
 }

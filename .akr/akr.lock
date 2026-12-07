@@ -2,10 +2,10 @@ akr-lock 0.1
 project bpg-rs
 
 build {
-    tool "akr 0.6.1"
+    tool "akr 0.8.2"
     grammar "0.1"
-    vocabulary "0.2"
-    source_graph "sha256:ab980bb1d4cb0ad735312def16b8485ef8a4fa62364cfb716b0ba329f86af406"
+    vocabulary "0.3"
+    source_graph "sha256:1f030b1afe9f38184ccfa794db2cf63792a5215b5975eb22a9f4e7544041cb77"
 }
 
 source ".akr/project.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/bpg/observations.akr" {
 }
 
 source ".akr/records/bpg/papercuts.akr" {
-    hash "sha256:46a1d4b335eb5e2b9c26b3c40326f5fd7b9181c6d42bc87e89a153be02f392bd"
-    records 11
+    hash "sha256:d807624fbeb277ce09af9cf7f0fc5b35834643f312282f5a68c2fc0afd6b6743"
+    records 13
 }
 
 source ".akr/records/bpg/policies.akr" {
@@ -64,7 +64,7 @@ source ".akr/records/bpg/terms.akr" {
 }
 
 source ".akr/records/bpg/work.akr" {
-    hash "sha256:149c3f10aa0a91bf331f37dce340a5631be57e33d4baef2e8b5c5af229286e0c"
+    hash "sha256:a8ed3898ff4bb43d4568de1873b4ea4d1c57dd43268542b4d0e9d9bf3e01b4e5"
     records 10
 }
 
@@ -492,13 +492,23 @@ seal @bpg.papercut.repository-guidance-spells-the-context/1 {
 }
 
 seal @bpg.papercut.running-akr-get-format-json-on-a-small/1 {
+    state superseded
+    hash "sha256:c5decb97e7a85755e1288323ea2a4a788eaf6cab3f7cc0530e8c50295f21a108"
+}
+
+seal @bpg.papercut.running-akr-get-format-json-on-a-small/2 {
     state verified
-    hash "sha256:c9f1c913bd983a389f09a1e472bb609e44796d0fef0dcc073d2119f255eec88e"
+    hash "sha256:7357b9138fdbda0c84943d7458da69b480aa8eec4635f0333ca43f051969b6bc"
 }
 
 seal @bpg.papercut.task-brief-for-a-historical-port-asked-for-docs/1 {
+    state superseded
+    hash "sha256:468ce437b10c18508cdf337b3f4ab817c5c53e9fb1a83c73627bb88aafbcee36"
+}
+
+seal @bpg.papercut.task-brief-for-a-historical-port-asked-for-docs/2 {
     state verified
-    hash "sha256:05b26551d9e72d495c7a162cdca5d67e7cf83d79263bd268f8ee249d81296bd7"
+    hash "sha256:4e8be484b5ec4d80d3f7a3432752c43de28f6f481577ef4ff71deb7464663d8c"
 }
 
 seal @bpg.papercut.the-package-allowlist-assertion-used-pkg-inside/1 {

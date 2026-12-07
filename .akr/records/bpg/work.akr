@@ -162,6 +162,9 @@ record bpg.work.decoded-color-metadata/1 : work {
     note """
         Raised by the warnings cleanup. Behaviour is unchanged today, so this is an enhancement rather than a regression fix; the metadata was already being discarded before that commit. Deferred deliberately during the 2026-09-08 ledger sweep: the parsing is a short diff, but the public-type and conversion-behaviour decisions above are not, and half-landing it would leave a published crate with a half-populated colour struct.
         """
+    trace [
+        "Reconciliation at 8c6f4ee: DecodedFrame still carries only matrix_coeffs/full_range and parse_colr still drops primaries, transfer and ICC payload; plan remains current and incomplete."
+    ]
     derived_from [ @bpg.observation.heic-color-metadata-ignored ]
 }
 
