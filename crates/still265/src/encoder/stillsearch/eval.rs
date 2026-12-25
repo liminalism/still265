@@ -10,8 +10,9 @@ use crate::contexts::ctx;
 use crate::encoder::Encoder;
 use crate::primitives::{add_clip_u8, add_clip_u16, ssd_u8, ssd_u16, sub_residual_u8};
 use crate::residual::{
-    ScanOrder, apply_sign_data_hiding, estimate_residual_bits, estimate_residual_bits_into_nnz,
-    estimate_residual_bits_static, get_scan_order,
+    ScanOrder, apply_sign_data_hiding, apply_sign_data_hiding_rd,
+    estimate_residual_bits_into_nnz_ts, estimate_residual_bits_static,
+    estimate_residual_bits_static_ts, estimate_residual_bits_ts, get_scan_order,
 };
 use crate::transform;
 
@@ -40,6 +41,7 @@ pub(super) enum QuantMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ResidualPricingMode {
     Exact,
+    Static,
     Skip,
 }
 
@@ -68,6 +70,7 @@ pub(super) struct BlockTrial {
     pub(super) cost: f64,
     pub(super) dist: u64,
     pub(super) rd_frac_bits: u64,
+    pub(super) transform_skip: bool,
 }
 
 impl BlockTrial {
@@ -78,6 +81,7 @@ impl BlockTrial {
             frac_bits: self.frac_bits,
             dist: self.dist,
             rd_frac_bits: self.rd_frac_bits,
+            transform_skip: self.transform_skip,
         }
     }
 }
@@ -139,6 +143,7 @@ where
     /// for coded blocks, evolves the residual-syntax context range exactly as
     /// real coding would. Callers roll back via `price_cur` save/restore when
     /// the surrounding alternative loses.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_component_ctx(
         &mut self,
         cbf: bool,
@@ -148,6 +153,8 @@ where
         trafo_depth: u8,
         scan: ScanOrder,
         sdh_enabled: bool,
+        ts_enabled: bool,
+        transform_skip: bool,
     ) {
         let cbf_ci = if c_idx == 0 {
             ctx::CBF_LUMA + if trafo_depth == 0 { 1 } else { 0 }
@@ -161,7 +168,16 @@ where
                 !levels.is_empty(),
                 "committed coded block must retain levels"
             );
-            let _ = estimate_residual_bits(ctxs, levels, log2_size, c_idx, scan, sdh_enabled);
+            let _ = estimate_residual_bits_ts(
+                ctxs,
+                levels,
+                log2_size,
+                c_idx,
+                scan,
+                sdh_enabled,
+                ts_enabled,
+                transform_skip,
+            );
         }
     }
 
@@ -196,6 +212,8 @@ where
                 0,
                 scan,
                 state.sign_data_hiding,
+                state.transform_skip_active,
+                cand.transform_skip,
             );
         }
         BlockTrial {
@@ -205,6 +223,7 @@ where
             cost: cand.cost,
             dist: cand.dist,
             rd_frac_bits: cand.rd_frac_bits,
+            transform_skip: cand.transform_skip,
         }
     }
 
@@ -347,8 +366,31 @@ where
         // energy is src-vs-pred.
         let psy_weight = (state.psy_rd > 0.0).then(|| self.psy_rd_weight(state, c_idx, qp));
         let psy_zero = psy_weight.map_or(0, |_| psy_energy_diff_u16(&src, size, &pred, size, size));
-        let mut cost_zero =
-            component_rd_cost(dist_zero, ssim_zero, cbf0_bits, lambda, scale, ssim_weight);
+        let dist_weight = if c_idx > 0 {
+            super::env::chroma_dist_weight(cat, state.cur_qp_y, qp)
+        } else {
+            1.0
+        };
+        let rdoq_lambda = if dist_weight == 1.0 {
+            lambda
+        } else {
+            lambda / dist_weight
+        };
+        let ssim_lambda = if ssim_rd {
+            super::price::x265_sad_lambda(qp, bit_depth)
+        } else {
+            0.0
+        };
+        let mut cost_zero = component_rd_cost(
+            dist_zero,
+            dist_weight,
+            ssim_zero,
+            cbf0_bits,
+            lambda,
+            ssim_lambda,
+            scale,
+            ssim_weight,
+        );
         if let Some(w) = psy_weight {
             cost_zero += w * psy_zero as f64;
         }
@@ -367,6 +409,8 @@ where
                     trafo_depth,
                     scan,
                     sdh_enabled,
+                    state.transform_skip_active,
+                    false,
                 );
             }
             self.workspace.block_scratch.component_src_u16 = src;
@@ -378,6 +422,7 @@ where
                 cost: cost_zero,
                 dist: dist_zero,
                 rd_frac_bits: cbf0_bits,
+                transform_skip: false,
             };
         }
 
@@ -444,7 +489,7 @@ where
                         qp,
                         bit_depth,
                         scan,
-                        lambda,
+                        rdoq_lambda,
                         true,
                         psy,
                         &mut self.workspace.rdoq_scratch,
@@ -503,7 +548,7 @@ where
                         qp,
                         bit_depth,
                         scan,
-                        lambda,
+                        rdoq_lambda,
                         true,
                         psy,
                         &mut self.workspace.rdoq_scratch,
@@ -541,8 +586,23 @@ where
                 }
             };
             if sdh_enabled && nnz > 0 {
-                let (scale, qbits) = transform::quant_params(log2_size, qp, bit_depth);
-                nnz = apply_sign_data_hiding(levels, coeff, log2_size, scan, scale, qbits, nnz);
+                if super::env::rd_sdh_enabled() {
+                    nnz = apply_sign_data_hiding_rd(
+                        &self.workspace.price_cur,
+                        levels,
+                        coeff,
+                        log2_size,
+                        c_idx,
+                        qp,
+                        bit_depth,
+                        scan,
+                        rdoq_lambda,
+                        nnz,
+                    );
+                } else {
+                    let (scale, qbits) = transform::quant_params(log2_size, qp, bit_depth);
+                    nnz = apply_sign_data_hiding(levels, coeff, log2_size, scan, scale, qbits, nnz);
+                }
             }
 
             if nnz > 0 {
@@ -578,40 +638,61 @@ where
 
         let cbf1_bits = entropy_bits(&self.workspace.price_cur.models[cbf_ci], 1);
 
+        let ts_enabled = state.transform_skip_active;
+        let mut chosen_ts = false;
         let mut coded_min_cost = component_rd_cost(
             dist_coded,
+            dist_weight,
             ssim_coded,
             cbf1_bits,
             lambda,
+            ssim_lambda,
             scale,
             ssim_weight,
         );
         if let Some(w) = psy_weight {
             coded_min_cost += w * psy_coded as f64;
         }
-        let coded = if nnz > 0 && residual_pricing == ResidualPricingMode::Skip {
+        let mut coded = if nnz > 0 && residual_pricing == ResidualPricingMode::Skip {
             Some((0, coded_min_cost))
         } else if nnz > 0 && coded_min_cost < cost_zero {
             let timer = StillSearchLedger::start_timer();
-            let residual_bits = estimate_residual_bits_into_nnz(
-                &self.workspace.price_cur,
-                &levels_vec,
-                nnz,
-                log2_size,
-                c_idx,
-                scan,
-                sdh_enabled,
-                &mut self.workspace.price_scratch,
-            );
+            let residual_bits = if residual_pricing == ResidualPricingMode::Static {
+                estimate_residual_bits_static_ts(
+                    &self.workspace.price_cur,
+                    &levels_vec,
+                    log2_size,
+                    c_idx,
+                    scan,
+                    sdh_enabled,
+                    ts_enabled,
+                    false,
+                )
+            } else {
+                estimate_residual_bits_into_nnz_ts(
+                    &self.workspace.price_cur,
+                    &levels_vec,
+                    nnz,
+                    log2_size,
+                    c_idx,
+                    scan,
+                    sdh_enabled,
+                    ts_enabled,
+                    false,
+                    &mut self.workspace.price_scratch,
+                )
+            };
             self.workspace.ledger.bump(WorkBucket::ResidualPrice);
             self.workspace
                 .ledger
                 .finish_timer(WorkBucket::ResidualPrice, timer);
             let mut cost = component_rd_cost(
                 dist_coded,
+                dist_weight,
                 ssim_coded,
                 residual_bits + cbf1_bits,
                 lambda,
+                ssim_lambda,
                 scale,
                 ssim_weight,
             );
@@ -643,6 +724,162 @@ where
             None
         };
 
+        // 4x4 HEVC transform skip trial (u16 path).
+        if ts_enabled && log2_size == 2 {
+            let ts_fwd_shift = (15 - bit_depth as i32 - 2).max(0) as u32;
+            let mut coeff_ts = [0i16; 16];
+            for i in 0..16 {
+                let res = src[i] as i32 - pred[i] as i32;
+                coeff_ts[i] = (res << ts_fwd_shift) as i16;
+            }
+            let mut levels_ts = [0i16; 16];
+            let mut nnz_ts = match quant_mode {
+                QuantMode::HardQuantSearch => {
+                    transform::quantize_into_slice(&coeff_ts, 2, qp, bit_depth, &mut levels_ts)
+                }
+                QuantMode::RdoqFinal | QuantMode::RdoqTrial { .. } => {
+                    let rdoq = crate::rdoq::rdoq_single_scan_into(
+                        &self.workspace.price_cur,
+                        &coeff_ts,
+                        2,
+                        c_idx,
+                        qp,
+                        bit_depth,
+                        scan,
+                        rdoq_lambda,
+                        true,
+                        None,
+                        &mut self.workspace.rdoq_scratch,
+                    );
+                    levels_ts.copy_from_slice(&rdoq.levels[..16]);
+                    rdoq.nnz
+                }
+            };
+            if sdh_enabled && nnz_ts > 0 {
+                if super::env::rd_sdh_enabled() {
+                    nnz_ts = apply_sign_data_hiding_rd(
+                        &self.workspace.price_cur,
+                        &mut levels_ts,
+                        &coeff_ts,
+                        2,
+                        c_idx,
+                        qp,
+                        bit_depth,
+                        scan,
+                        rdoq_lambda,
+                        nnz_ts,
+                    );
+                } else {
+                    let (qscale, qbits) = transform::quant_params(2, qp, bit_depth);
+                    nnz_ts = apply_sign_data_hiding(
+                        &mut levels_ts,
+                        &coeff_ts,
+                        2,
+                        scan,
+                        qscale,
+                        qbits,
+                        nnz_ts,
+                    );
+                }
+            }
+            if nnz_ts > 0 {
+                let dq_params = transform::DequantParams::new(2, qp, bit_depth);
+                let bd_shift = (20 - bit_depth as i32).max(0);
+                let rnd = if bd_shift > 0 {
+                    1i32 << (bd_shift - 1)
+                } else {
+                    0
+                };
+                let max_sample = ((1i32 << bit_depth) - 1) as i32;
+                let mut recon_ts = [0u16; 16];
+                for i in 0..16 {
+                    let dq = dq_params.apply(levels_ts[i]);
+                    let r = ((dq << 7) + rnd) >> bd_shift;
+                    recon_ts[i] = (pred[i] as i32 + r).clamp(0, max_sample) as u16;
+                }
+                let dist_ts = ssd_u16(&src, 4, &recon_ts, 4, 4);
+                let ssim_ts = if ssim_rd {
+                    ssim_rd_energy_u16(
+                        &src,
+                        &recon_ts,
+                        4,
+                        ssim_norm.expect("SSIM-RD norm"),
+                        qp,
+                        state.bit_depth,
+                    )
+                } else {
+                    0
+                };
+                let psy_ts =
+                    psy_weight.map_or(0, |_| psy_energy_diff_u16(&src, 4, &recon_ts, 4, 4));
+                let mut min_ts = component_rd_cost(
+                    dist_ts,
+                    dist_weight,
+                    ssim_ts,
+                    cbf1_bits,
+                    lambda,
+                    ssim_lambda,
+                    scale,
+                    ssim_weight,
+                );
+                if let Some(w) = psy_weight {
+                    min_ts += w * psy_ts as f64;
+                }
+                let best_so_far = coded.map_or(cost_zero, |(_, c)| c.min(cost_zero));
+                if min_ts < best_so_far {
+                    let ts_bits = if residual_pricing == ResidualPricingMode::Skip {
+                        0
+                    } else if residual_pricing == ResidualPricingMode::Static {
+                        estimate_residual_bits_static_ts(
+                            &self.workspace.price_cur,
+                            &levels_ts,
+                            2,
+                            c_idx,
+                            scan,
+                            sdh_enabled,
+                            true,
+                            true,
+                        )
+                    } else {
+                        estimate_residual_bits_into_nnz_ts(
+                            &self.workspace.price_cur,
+                            &levels_ts,
+                            nnz_ts,
+                            2,
+                            c_idx,
+                            scan,
+                            sdh_enabled,
+                            true,
+                            true,
+                            &mut self.workspace.price_scratch,
+                        )
+                    };
+                    let mut cost_ts = component_rd_cost(
+                        dist_ts,
+                        dist_weight,
+                        ssim_ts,
+                        ts_bits + cbf1_bits,
+                        lambda,
+                        ssim_lambda,
+                        scale,
+                        ssim_weight,
+                    );
+                    if let Some(w) = psy_weight {
+                        cost_ts += w * psy_ts as f64;
+                    }
+                    if cost_ts < best_so_far {
+                        recon_buf[..16].copy_from_slice(&recon_ts);
+                        levels_vec.clear();
+                        levels_vec.extend_from_slice(&levels_ts);
+                        dist_coded = dist_ts;
+                        recon_coded = Some(());
+                        chosen_ts = true;
+                        coded = Some((ts_bits, cost_ts));
+                    }
+                }
+            }
+        }
+
         let out = match coded {
             Some((residual_bits, cost_coded)) if cost_coded < cost_zero => {
                 recon_coded.expect("coded candidate has recon");
@@ -660,6 +897,8 @@ where
                         trafo_depth,
                         scan,
                         sdh_enabled,
+                        ts_enabled,
+                        chosen_ts,
                     );
                 }
                 BlockTrial {
@@ -669,6 +908,7 @@ where
                     cost: cost_coded,
                     dist: dist_coded,
                     rd_frac_bits: residual_bits + cbf1_bits,
+                    transform_skip: chosen_ts,
                 }
             }
             _ => {
@@ -682,6 +922,8 @@ where
                         trafo_depth,
                         scan,
                         sdh_enabled,
+                        ts_enabled,
+                        false,
                     );
                 }
                 if push_overlay {
@@ -695,6 +937,7 @@ where
                     cost: cost_zero,
                     dist: dist_zero,
                     rd_frac_bits: cbf0_bits,
+                    transform_skip: false,
                 }
             }
         };
@@ -845,8 +1088,31 @@ where
         // energy is src-vs-pred.
         let psy_weight = (state.psy_rd > 0.0).then(|| self.psy_rd_weight(state, c_idx, qp));
         let psy_zero = psy_weight.map_or(0, |_| psy_energy_diff_u8(src, size, pred, size, size));
-        let mut cost_zero =
-            component_rd_cost(dist_zero, ssim_zero, cbf0_bits, lambda, scale, ssim_weight);
+        let dist_weight = if c_idx > 0 {
+            super::env::chroma_dist_weight(cat, state.cur_qp_y, qp)
+        } else {
+            1.0
+        };
+        let rdoq_lambda = if dist_weight == 1.0 {
+            lambda
+        } else {
+            lambda / dist_weight
+        };
+        let ssim_lambda = if ssim_rd {
+            super::price::x265_sad_lambda(qp, 8)
+        } else {
+            0.0
+        };
+        let mut cost_zero = component_rd_cost(
+            dist_zero,
+            dist_weight,
+            ssim_zero,
+            cbf0_bits,
+            lambda,
+            ssim_lambda,
+            scale,
+            ssim_weight,
+        );
         if let Some(w) = psy_weight {
             cost_zero += w * psy_zero as f64;
         }
@@ -866,10 +1132,12 @@ where
                     trafo_depth,
                     scan,
                     sdh_enabled,
+                    state.transform_skip_active,
+                    false,
                 );
             }
             if let Some(cap) = capture.as_deref_mut() {
-                cap.set(false, cost_zero, dist_zero, 0, cbf0_bits, pred, &[]);
+                cap.set(false, cost_zero, dist_zero, 0, cbf0_bits, false, pred, &[]);
             }
             return BlockTrial {
                 coeff: None,
@@ -878,6 +1146,7 @@ where
                 cost: cost_zero,
                 dist: dist_zero,
                 rd_frac_bits: cbf0_bits,
+                transform_skip: false,
             };
         }
 
@@ -950,7 +1219,7 @@ where
                         qp,
                         8,
                         scan,
-                        lambda,
+                        rdoq_lambda,
                         true,
                         psy,
                         &mut self.workspace.rdoq_scratch,
@@ -1009,7 +1278,7 @@ where
                         qp,
                         8,
                         scan,
-                        lambda,
+                        rdoq_lambda,
                         true,
                         psy,
                         &mut self.workspace.rdoq_scratch,
@@ -1047,8 +1316,23 @@ where
                 }
             };
             if sdh_enabled && nnz > 0 {
-                let (scale, qbits) = transform::quant_params(log2_size, qp, 8);
-                nnz = apply_sign_data_hiding(levels, coeff, log2_size, scan, scale, qbits, nnz);
+                if super::env::rd_sdh_enabled() {
+                    nnz = apply_sign_data_hiding_rd(
+                        &self.workspace.price_cur,
+                        levels,
+                        coeff,
+                        log2_size,
+                        c_idx,
+                        qp,
+                        8,
+                        scan,
+                        rdoq_lambda,
+                        nnz,
+                    );
+                } else {
+                    let (scale, qbits) = transform::quant_params(log2_size, qp, 8);
+                    nnz = apply_sign_data_hiding(levels, coeff, log2_size, scan, scale, qbits, nnz);
+                }
             }
             if let Some(t) = t_quant {
                 let ns = t.elapsed().as_nanos() as u64;
@@ -1109,28 +1393,35 @@ where
                 }
                 let mut coded_min_cost = component_rd_cost(
                     dist_coded,
+                    dist_weight,
                     ssim_coded,
                     cbf1_bits,
                     lambda,
+                    ssim_lambda,
                     scale,
                     ssim_weight,
                 );
                 if let Some(w) = psy_weight {
                     coded_min_cost += w * psy_coded as f64;
                 }
-                if residual_pricing == ResidualPricingMode::Exact && coded_min_cost < cost_zero {
+                let ts_enabled_inner = state.transform_skip_active;
+                if residual_pricing != ResidualPricingMode::Skip && coded_min_cost < cost_zero {
                     let t_price = profile.then(Instant::now);
-                    let residual_bits = if super::env::cheap_bits_static() {
-                        crate::residual::estimate_residual_bits_static(
+                    let residual_bits = if residual_pricing == ResidualPricingMode::Static
+                        || super::env::cheap_bits_static()
+                    {
+                        estimate_residual_bits_static_ts(
                             &self.workspace.price_cur,
                             levels,
                             log2_size,
                             c_idx,
                             scan,
                             sdh_enabled,
+                            ts_enabled_inner,
+                            false,
                         )
                     } else {
-                        estimate_residual_bits_into_nnz(
+                        estimate_residual_bits_into_nnz_ts(
                             &self.workspace.price_cur,
                             levels,
                             nnz,
@@ -1138,6 +1429,8 @@ where
                             c_idx,
                             scan,
                             sdh_enabled,
+                            ts_enabled_inner,
+                            false,
                             &mut self.workspace.price_scratch,
                         )
                     };
@@ -1164,26 +1457,32 @@ where
             }
         }
 
+        let ts_enabled = state.transform_skip_active;
+        let mut chosen_ts = false;
         let mut coded_min_cost = component_rd_cost(
             dist_coded,
+            dist_weight,
             ssim_coded,
             cbf1_bits,
             lambda,
+            ssim_lambda,
             scale,
             ssim_weight,
         );
         if let Some(w) = psy_weight {
             coded_min_cost += w * psy_coded as f64;
         }
-        let coded = if nnz > 0 && residual_pricing == ResidualPricingMode::Skip {
+        let mut coded = if nnz > 0 && residual_pricing == ResidualPricingMode::Skip {
             Some((0, coded_min_cost))
         } else if nnz > 0 && coded_min_cost < cost_zero {
             let residual_bits = priced_residual_bits.expect("exact residual bits were priced");
             let mut cost = component_rd_cost(
                 dist_coded,
+                dist_weight,
                 ssim_coded,
                 residual_bits + cbf1_bits,
                 lambda,
+                ssim_lambda,
                 scale,
                 ssim_weight,
             );
@@ -1215,6 +1514,150 @@ where
             None
         };
 
+        // 4x4 HEVC transform skip trial (8-bit fast path).
+        if ts_enabled && log2_size == 2 {
+            let mut coeff_ts = [0i16; 16];
+            for i in 0..16 {
+                let res = src[i] as i32 - pred[i] as i32;
+                coeff_ts[i] = (res << 5) as i16; // 15 - 8 - 2 = 5
+            }
+            let mut levels_ts = [0i16; 16];
+            let mut nnz_ts = match quant_mode {
+                QuantMode::HardQuantSearch => {
+                    transform::quantize_into_slice(&coeff_ts, 2, qp, 8, &mut levels_ts)
+                }
+                QuantMode::RdoqFinal | QuantMode::RdoqTrial { .. } => {
+                    let rdoq = crate::rdoq::rdoq_single_scan_into(
+                        &self.workspace.price_cur,
+                        &coeff_ts,
+                        2,
+                        c_idx,
+                        qp,
+                        8,
+                        scan,
+                        rdoq_lambda,
+                        true,
+                        None,
+                        &mut self.workspace.rdoq_scratch,
+                    );
+                    levels_ts.copy_from_slice(&rdoq.levels[..16]);
+                    rdoq.nnz
+                }
+            };
+            if sdh_enabled && nnz_ts > 0 {
+                if super::env::rd_sdh_enabled() {
+                    nnz_ts = apply_sign_data_hiding_rd(
+                        &self.workspace.price_cur,
+                        &mut levels_ts,
+                        &coeff_ts,
+                        2,
+                        c_idx,
+                        qp,
+                        8,
+                        scan,
+                        rdoq_lambda,
+                        nnz_ts,
+                    );
+                } else {
+                    let (qscale, qbits) = transform::quant_params(2, qp, 8);
+                    nnz_ts = apply_sign_data_hiding(
+                        &mut levels_ts,
+                        &coeff_ts,
+                        2,
+                        scan,
+                        qscale,
+                        qbits,
+                        nnz_ts,
+                    );
+                }
+            }
+            if nnz_ts > 0 {
+                let dq_params = transform::DequantParams::new(2, qp, 8);
+                let mut recon_ts = [0u8; 16];
+                for i in 0..16 {
+                    let dq = dq_params.apply(levels_ts[i]);
+                    // ts_shift = 7, bd_shift = 12, rnd = 2048
+                    let r = ((dq << 7) + 2048) >> 12;
+                    recon_ts[i] = (pred[i] as i32 + r).clamp(0, 255) as u8;
+                }
+                let dist_ts = ssd_u8(src, 4, &recon_ts, 4, 4);
+                let ssim_ts = if ssim_rd {
+                    ssim_rd_energy_u8(src, &recon_ts, 4, ssim_norm.expect("SSIM-RD norm"), qp)
+                } else {
+                    0
+                };
+                let psy_ts = psy_weight.map_or(0, |_| psy_energy_diff_u8(src, 4, &recon_ts, 4, 4));
+                let mut min_ts = component_rd_cost(
+                    dist_ts,
+                    dist_weight,
+                    ssim_ts,
+                    cbf1_bits,
+                    lambda,
+                    ssim_lambda,
+                    scale,
+                    ssim_weight,
+                );
+                if let Some(w) = psy_weight {
+                    min_ts += w * psy_ts as f64;
+                }
+                let best_so_far = coded.map_or(cost_zero, |(_, c)| c.min(cost_zero));
+                if min_ts < best_so_far {
+                    let ts_bits = if residual_pricing == ResidualPricingMode::Skip {
+                        0
+                    } else if residual_pricing == ResidualPricingMode::Static
+                        || super::env::cheap_bits_static()
+                    {
+                        estimate_residual_bits_static_ts(
+                            &self.workspace.price_cur,
+                            &levels_ts,
+                            2,
+                            c_idx,
+                            scan,
+                            sdh_enabled,
+                            true,
+                            true,
+                        )
+                    } else {
+                        estimate_residual_bits_into_nnz_ts(
+                            &self.workspace.price_cur,
+                            &levels_ts,
+                            nnz_ts,
+                            2,
+                            c_idx,
+                            scan,
+                            sdh_enabled,
+                            true,
+                            true,
+                            &mut self.workspace.price_scratch,
+                        )
+                    };
+                    let mut cost_ts = component_rd_cost(
+                        dist_ts,
+                        dist_weight,
+                        ssim_ts,
+                        ts_bits + cbf1_bits,
+                        lambda,
+                        ssim_lambda,
+                        scale,
+                        ssim_weight,
+                    );
+                    if let Some(w) = psy_weight {
+                        cost_ts += w * psy_ts as f64;
+                    }
+                    if cost_ts < best_so_far {
+                        recon.clear();
+                        recon.extend_from_slice(&recon_ts);
+                        levels_vec.clear();
+                        levels_vec.extend_from_slice(&levels_ts);
+                        dist_coded = dist_ts;
+                        recon_coded = true;
+                        chosen_ts = true;
+                        coded = Some((ts_bits, cost_ts));
+                    }
+                }
+            }
+        }
+
         let out = match coded {
             Some((residual_bits, cost_coded)) if cost_coded < cost_zero => {
                 debug_assert!(recon_coded, "coded candidate has recon");
@@ -1232,6 +1675,8 @@ where
                         trafo_depth,
                         scan,
                         sdh_enabled,
+                        ts_enabled,
+                        chosen_ts,
                     );
                 }
                 if let Some(cap) = capture.as_deref_mut() {
@@ -1241,6 +1686,7 @@ where
                         dist_coded,
                         residual_bits,
                         residual_bits + cbf1_bits,
+                        chosen_ts,
                         &recon,
                         &levels_vec,
                     );
@@ -1252,6 +1698,7 @@ where
                     cost: cost_coded,
                     dist: dist_coded,
                     rd_frac_bits: residual_bits + cbf1_bits,
+                    transform_skip: chosen_ts,
                 }
             }
             _ => {
@@ -1268,10 +1715,12 @@ where
                         trafo_depth,
                         scan,
                         sdh_enabled,
+                        ts_enabled,
+                        false,
                     );
                 }
                 if let Some(cap) = capture.as_deref_mut() {
-                    cap.set(false, cost_zero, dist_zero, 0, cbf0_bits, pred, &[]);
+                    cap.set(false, cost_zero, dist_zero, 0, cbf0_bits, false, pred, &[]);
                 }
                 BlockTrial {
                     coeff: None,
@@ -1280,6 +1729,7 @@ where
                     cost: cost_zero,
                     dist: dist_zero,
                     rd_frac_bits: cbf0_bits,
+                    transform_skip: false,
                 }
             }
         };
@@ -1357,15 +1807,20 @@ where
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn component_rd_cost(
     dist: u64,
+    dist_weight: f64,
     ssim_energy: u64,
     frac_bits: u64,
     lambda: f64,
+    ssim_lambda: f64,
     scale: f64,
     ssim_weight: f64,
 ) -> f64 {
-    dist as f64 + lambda * frac_bits as f64 / scale + lambda * ssim_weight * ssim_energy as f64
+    dist_weight * dist as f64
+        + lambda * frac_bits as f64 / scale
+        + ssim_lambda * ssim_weight * ssim_energy as f64
 }
 
 #[allow(clippy::too_many_arguments)]

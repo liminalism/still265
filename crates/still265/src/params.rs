@@ -864,6 +864,15 @@ pub fn effective_tile_dims(config: &StillHevcConfig) -> Option<(u32, u32)> {
 /// `tiles` and `wpp` are the resolved partition mode, passed in by the caller so
 /// the PPS, slice header, and encoder share one computation.
 pub fn write_pps(config: &StillHevcConfig, tiles: Option<(u32, u32)>, wpp: bool) -> Vec<u8> {
+    write_pps_with_ts(config, tiles, wpp, false)
+}
+
+pub fn write_pps_with_ts(
+    config: &StillHevcConfig,
+    tiles: Option<(u32, u32)>,
+    wpp: bool,
+    transform_skip_enabled: bool,
+) -> Vec<u8> {
     let mut w = BitWriter::new();
 
     w.write_ue_golomb(0); // pps_pic_parameter_set_id
@@ -877,7 +886,7 @@ pub fn write_pps(config: &StillHevcConfig, tiles: Option<(u32, u32)>, wpp: bool)
     w.write_ue_golomb(0); // num_ref_idx_l1_default_active_minus1
     w.write_se_golomb(0); // init_qp_minus26
     w.write_bit(0); // constrained_intra_pred_flag
-    w.write_bit(0); // transform_skip_enabled_flag
+    w.write_bit(transform_skip_enabled as u32); // transform_skip_enabled_flag
     // Adaptive quantization (per-CU QP) is gated by [`crate::aq_active`] (the
     // single gate the encoder also consults, so the flag and the per-CU QP plan
     // can't disagree). It is `0` (and the stream is the exact reference bitstream)
@@ -911,15 +920,16 @@ pub fn write_pps(config: &StillHevcConfig, tiles: Option<(u32, u32)>, wpp: bool)
     // control present + override disabled. With the filter disabled
     // (`DeblockMode::Off`), the slice inherits a disabled filter and omits
     // the override/loop-filter-across fields. With the filter enabled
-    // (`DeblockMode::On`), `pps_beta_offset_div2`/`pps_tc_offset_div2` (both
-    // 0, i.e. no slice-level offset) become present, and the slice header
-    // gains `slice_loop_filter_across_slices_enabled_flag`.
+    // (`DeblockMode::On`), `pps_beta_offset_div2`/`pps_tc_offset_div2` (default
+    // -1 for still images; overridable via `BPG_DEBLOCK_OFFSET`) become present,
+    // and the slice header gains `slice_loop_filter_across_slices_enabled_flag`.
     w.write_bit(1); // deblocking_filter_control_present_flag
     w.write_bit(0); // deblocking_filter_override_enabled_flag
     w.write_bit((!deblock_enabled) as u32); // pps_deblocking_filter_disabled_flag
     if deblock_enabled {
-        w.write_se_golomb(0); // pps_beta_offset_div2
-        w.write_se_golomb(0); // pps_tc_offset_div2
+        let off = crate::encoder::deblock_offset_div2() as i32;
+        w.write_se_golomb(off); // pps_beta_offset_div2
+        w.write_se_golomb(off); // pps_tc_offset_div2
     }
     w.write_bit(0); // pps_scaling_list_data_present_flag
     w.write_bit(0); // lists_modification_present_flag

@@ -395,12 +395,39 @@ pub fn encode_residual(
     scan_order: ScanOrder,
     sign_data_hiding: bool,
 ) {
+    encode_residual_ts(
+        enc,
+        w,
+        ctxs,
+        coeffs,
+        log2_size,
+        c_idx,
+        scan_order,
+        sign_data_hiding,
+        false,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_residual_ts(
+    enc: &mut CabacEncoder,
+    w: &mut BitWriter,
+    ctxs: &mut Contexts,
+    coeffs: &[i16],
+    log2_size: u8,
+    c_idx: u8,
+    scan_order: ScanOrder,
+    sign_data_hiding: bool,
+    ts_enabled: bool,
+    transform_skip: bool,
+) {
     let mut sink = CabacWriter {
         enc,
         w,
         _marker: core::marker::PhantomData,
     };
-    residual_syntax(
+    residual_syntax_ts(
         &mut sink,
         ctxs,
         coeffs,
@@ -408,6 +435,8 @@ pub fn encode_residual(
         c_idx,
         scan_order,
         sign_data_hiding,
+        ts_enabled,
+        transform_skip,
     );
 }
 
@@ -421,8 +450,31 @@ pub fn estimate_residual_bits(
     scan_order: ScanOrder,
     sign_data_hiding: bool,
 ) -> u64 {
+    estimate_residual_bits_ts(
+        ctxs,
+        coeffs,
+        log2_size,
+        c_idx,
+        scan_order,
+        sign_data_hiding,
+        false,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_residual_bits_ts(
+    ctxs: &mut Contexts,
+    coeffs: &[i16],
+    log2_size: u8,
+    c_idx: u8,
+    scan_order: ScanOrder,
+    sign_data_hiding: bool,
+    ts_enabled: bool,
+    transform_skip: bool,
+) -> u64 {
     let mut sink = CabacEstimator::new();
-    residual_syntax(
+    residual_syntax_ts(
         &mut sink,
         ctxs,
         coeffs,
@@ -430,6 +482,8 @@ pub fn estimate_residual_bits(
         c_idx,
         scan_order,
         sign_data_hiding,
+        ts_enabled,
+        transform_skip,
     );
     sink.frac_bits()
 }
@@ -463,14 +517,37 @@ pub fn estimate_residual_bits_into(
     sign_data_hiding: bool,
     scratch: &mut ResidualPricingScratch,
 ) -> u64 {
-    // `residual_coding()` only touches the residual syntax context range
-    // [LAST_SIG_COEFF_X_PREFIX, SAO_MERGE_FLAG). Copying just that range avoids
-    // rewriting the whole 170-context array for every trial-priced block while
-    // preserving exact context evolution within the residual estimator.
-    scratch.ctxs.models[ctx::LAST_SIG_COEFF_X_PREFIX..ctx::SAO_MERGE_FLAG]
-        .copy_from_slice(&base_ctxs.models[ctx::LAST_SIG_COEFF_X_PREFIX..ctx::SAO_MERGE_FLAG]);
+    estimate_residual_bits_into_ts(
+        base_ctxs,
+        coeffs,
+        log2_size,
+        c_idx,
+        scan_order,
+        sign_data_hiding,
+        false,
+        false,
+        scratch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_residual_bits_into_ts(
+    base_ctxs: &Contexts,
+    coeffs: &[i16],
+    log2_size: u8,
+    c_idx: u8,
+    scan_order: ScanOrder,
+    sign_data_hiding: bool,
+    ts_enabled: bool,
+    transform_skip: bool,
+    scratch: &mut ResidualPricingScratch,
+) -> u64 {
+    // Copy [TRANSFORM_SKIP_FLAG..SAO_MERGE_FLAG) so transform_skip_flag + all
+    // residual syntax contexts stay exact.
+    scratch.ctxs.models[ctx::TRANSFORM_SKIP_FLAG..ctx::SAO_MERGE_FLAG]
+        .copy_from_slice(&base_ctxs.models[ctx::TRANSFORM_SKIP_FLAG..ctx::SAO_MERGE_FLAG]);
     scratch.sink = CabacEstimator::new();
-    residual_syntax(
+    residual_syntax_ts(
         &mut scratch.sink,
         &mut scratch.ctxs,
         coeffs,
@@ -478,16 +555,13 @@ pub fn estimate_residual_bits_into(
         c_idx,
         scan_order,
         sign_data_hiding,
+        ts_enabled,
+        transform_skip,
     );
     scratch.sink.frac_bits()
 }
 
 /// Estimate `residual_coding()` cost when the caller already knows `nnz`.
-///
-/// The `nnz == 1 && coeffs[0] != 0` case has a fixed syntax shape: last-x/y at
-/// zero, no sub-block/significance scan, one greater1 flag, optional greater2,
-/// one sign bit, and optional Rice remainder. Pricing it directly avoids the
-/// full residual traversal and even the residual context-range copy.
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_residual_bits_into_nnz(
     base_ctxs: &Contexts,
@@ -499,19 +573,53 @@ pub fn estimate_residual_bits_into_nnz(
     sign_data_hiding: bool,
     scratch: &mut ResidualPricingScratch,
 ) -> u64 {
+    estimate_residual_bits_into_nnz_ts(
+        base_ctxs,
+        coeffs,
+        nnz,
+        log2_size,
+        c_idx,
+        scan_order,
+        sign_data_hiding,
+        false,
+        false,
+        scratch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_residual_bits_into_nnz_ts(
+    base_ctxs: &Contexts,
+    coeffs: &[i16],
+    nnz: u32,
+    log2_size: u8,
+    c_idx: u8,
+    scan_order: ScanOrder,
+    sign_data_hiding: bool,
+    ts_enabled: bool,
+    transform_skip: bool,
+    scratch: &mut ResidualPricingScratch,
+) -> u64 {
     if nnz == 1 {
-        if let Some(bits) = estimate_dc_only_residual_bits(base_ctxs, coeffs, log2_size, c_idx) {
+        if let Some(mut bits) = estimate_dc_only_residual_bits(base_ctxs, coeffs, log2_size, c_idx)
+        {
+            if ts_enabled && log2_size <= 2 {
+                let ci = ctx::TRANSFORM_SKIP_FLAG + if c_idx > 0 { 1 } else { 0 };
+                bits += base_ctxs.models[ci].entropy_bits(transform_skip as u8) as u64;
+            }
             return bits;
         }
     }
 
-    estimate_residual_bits_into(
+    estimate_residual_bits_into_ts(
         base_ctxs,
         coeffs,
         log2_size,
         c_idx,
         scan_order,
         sign_data_hiding,
+        ts_enabled,
+        transform_skip,
         scratch,
     )
 }
@@ -600,15 +708,32 @@ pub fn estimate_residual_bits_static(
     scan_order: ScanOrder,
     sign_data_hiding: bool,
 ) -> u64 {
-    // `residual_syntax` requires `&mut Contexts` because the exact path mutates
-    // context state. `StaticEstimator` never mutates, so a shadow copy that we
-    // discard preserves the signature while leaving `base_ctxs` untouched.
-    // The copy is the full context array but happens without the
-    // `LAST_SIG..SAO` range restriction; benchmark shows it is negligible. If it
-    // shows up, narrow it to the residual range like `estimate_residual_bits_into`.
+    estimate_residual_bits_static_ts(
+        base_ctxs,
+        coeffs,
+        log2_size,
+        c_idx,
+        scan_order,
+        sign_data_hiding,
+        false,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_residual_bits_static_ts(
+    base_ctxs: &Contexts,
+    coeffs: &[i16],
+    log2_size: u8,
+    c_idx: u8,
+    scan_order: ScanOrder,
+    sign_data_hiding: bool,
+    ts_enabled: bool,
+    transform_skip: bool,
+) -> u64 {
     let mut shadow = base_ctxs.clone();
     let mut sink = StaticEstimator::default();
-    residual_syntax(
+    residual_syntax_ts(
         &mut sink,
         &mut shadow,
         coeffs,
@@ -616,8 +741,224 @@ pub fn estimate_residual_bits_static(
         c_idx,
         scan_order,
         sign_data_hiding,
+        ts_enabled,
+        transform_skip,
     );
     sink.frac_bits
+}
+
+/// RD-aware Sign Data Hiding (pure `i64` fixed-point, x265 `DELTARDCOST` style):
+/// chooses the +/-1 parity-flipping level adjustment in each qualifying 4x4 CG
+/// by minimizing transform-domain SSE delta + lambda * rate delta.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_sign_data_hiding_rd(
+    ctxs: &Contexts,
+    levels: &mut [i16],
+    coeffs: &[i16],
+    log2_size: u8,
+    c_idx: u8,
+    qp: i32,
+    bit_depth: u8,
+    scan_order: ScanOrder,
+    lambda: f64,
+    mut nnz: u32,
+) -> u32 {
+    const SBH_THRESHOLD: usize = 4;
+    let size = 1usize << log2_size;
+    let scan_sub = get_scan_sub_block(log2_size, scan_order);
+    let scan_pos = get_scan_4x4(scan_order);
+    let (last_sb_idx, last_pos_in_sb) = find_last_sig(levels, size, scan_sub, scan_pos);
+    let dq = crate::transform::DequantParams::new(log2_size, qp, bit_depth);
+    let scale_bits = 15u32;
+    let tr_shift = 2 * (15 - bit_depth as i32 - log2_size as i32);
+    let lambda_scaled = if tr_shift >= 0 {
+        lambda * ((1u64 << tr_shift) as f64)
+    } else {
+        lambda / ((1u64 << (-tr_shift)) as f64)
+    };
+    // Fixed-point rate factor: `(rate_q8 * bits) >> 8` matches `(lambda_scaled << 15) * bits / 32768`
+    let rate_q8 = (lambda_scaled * 256.0).round().max(1.0) as i64;
+
+    let bits = |ci: usize, bin: u8| -> i64 { ctxs.models[ci].entropy_bits(bin) as i64 };
+    let gt1_ci = ctx::COEFF_ABS_LEVEL_GREATER1_FLAG + if c_idx > 0 { 16 } else { 0 } + 1;
+    let gt2_ci = ctx::COEFF_ABS_LEVEL_GREATER2_FLAG + if c_idx > 0 { 4 } else { 0 };
+    let gt1_0 = bits(gt1_ci, 0);
+    let gt1_1 = bits(gt1_ci, 1);
+    let gt2_0 = bits(gt2_ci, 0);
+    let gt2_1 = bits(gt2_ci, 1);
+    let bypass = CabacEstimator::SCALE as i64;
+    let mag_bits = |abs_l: u32| -> i64 {
+        match abs_l {
+            0 => 0,
+            1 => gt1_0 + bypass,
+            2 => gt1_1 + gt2_0 + bypass,
+            _ => gt1_1 + gt2_1 + (crate::rdoq::rice_bins(abs_l - 3, 0) as i64 + 1) * bypass,
+        }
+    };
+
+    let sb_width = size / 4;
+    let mut coded_sb = [0u8; 8];
+    if last_sb_idx > 0 {
+        for (sb_i, &(sbx, sby)) in scan_sub.iter().enumerate() {
+            if sb_i > last_sb_idx {
+                break;
+            }
+            let sbx = sbx as usize;
+            let sby = sby as usize;
+            for &(px, py) in scan_pos.iter() {
+                let idx = (sby * 4 + py as usize) * size + sbx * 4 + px as usize;
+                if levels[idx] != 0 {
+                    coded_sb[sby] |= 1u8 << sbx;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (sb_idx, &(sbx, sby)) in scan_sub.iter().enumerate() {
+        if sb_idx > last_sb_idx {
+            break;
+        }
+        let sbx = sbx as usize;
+        let sby = sby as usize;
+        let mut blk_pos = [usize::MAX; 16];
+        let mut sig_mask = 0u16;
+        for (n, slot) in blk_pos.iter_mut().enumerate() {
+            let (px, py) = scan_pos[n];
+            let x = sbx * 4 + px as usize;
+            let y = sby * 4 + py as usize;
+            if x < size && y < size {
+                let blk = y * size + x;
+                *slot = blk;
+                sig_mask |= ((levels[blk] != 0) as u16) << n;
+            }
+        }
+        if sig_mask == 0 {
+            continue;
+        }
+        let first_nz = sig_mask.trailing_zeros() as usize;
+        let last_nz = 15 - sig_mask.leading_zeros() as usize;
+        if last_nz - first_nz < SBH_THRESHOLD {
+            continue;
+        }
+        let first_blk = blk_pos[first_nz];
+        let signbit = if levels[first_blk] > 0 { 0u32 } else { 1 };
+        let mut abs_sum: i64 = 0;
+        for n in first_nz..=last_nz {
+            let blk = blk_pos[n];
+            if blk != usize::MAX {
+                abs_sum += levels[blk].unsigned_abs() as i64;
+            }
+        }
+        if signbit == (abs_sum as u32 & 1) {
+            continue;
+        }
+
+        let prev_csbf = if last_sb_idx > 0 {
+            let right = sbx + 1 < sb_width && (coded_sb[sby] & (1u8 << (sbx + 1))) != 0;
+            let below = sby + 1 < sb_width && (coded_sb[sby + 1] & (1u8 << sbx)) != 0;
+            (right as u8) | ((below as u8) << 1)
+        } else {
+            0
+        };
+        let sig_row = sig_ctx_row(
+            log2_size,
+            c_idx,
+            scan_order as u8,
+            sbx == 0 && sby == 0,
+            prev_csbf,
+        );
+
+        let cand_max = if sb_idx == last_sb_idx {
+            last_pos_in_sb
+        } else {
+            15
+        };
+        let mut min_cost = i64::MAX;
+        let mut final_change = 0i32;
+        let mut min_blk = usize::MAX;
+
+        for n in (0..=cand_max).rev() {
+            let blk = blk_pos[n];
+            if blk == usize::MAX {
+                continue;
+            }
+            let cur_lvl = levels[blk];
+            let cur_abs = cur_lvl.unsigned_abs() as i32;
+            let lower_sig = (sig_mask & ((1u16 << n) - 1)) != 0;
+            let c_abs = coeffs[blk].unsigned_abs() as i64;
+            let dq_cur = if cur_abs == 0 {
+                0
+            } else {
+                dq.apply(cur_abs as i16) as i64
+            };
+            let d_cur = c_abs - dq_cur;
+            let dist_cur = (d_cur * d_cur) << scale_bits;
+            let sig_ci = sig_row[n] as usize;
+            let is_last_pos = sb_idx == last_sb_idx && n == last_pos_in_sb;
+            let sig0 = if is_last_pos { 0 } else { bits(sig_ci, 0) };
+            let sig1 = if is_last_pos { 0 } else { bits(sig_ci, 1) };
+            let old_bits = (if cur_abs == 0 { sig0 } else { sig1 }) + mag_bits(cur_abs as u32);
+
+            for delta in [-1i32, 1i32] {
+                if cur_abs == 0 && delta < 0 {
+                    continue;
+                }
+                if cur_abs == 0 && !lower_sig {
+                    let this_sign = if coeffs[blk] >= 0 { 0u32 } else { 1 };
+                    if this_sign != signbit {
+                        continue;
+                    }
+                }
+                if cur_abs == 1 && delta < 0 && (!lower_sig || is_last_pos) {
+                    continue;
+                }
+                let new_abs = cur_abs + delta;
+                if new_abs > 32767 {
+                    continue;
+                }
+                let dq_new = if new_abs == 0 {
+                    0
+                } else {
+                    dq.apply(new_abs as i16) as i64
+                };
+                let d_new = c_abs - dq_new;
+                let dist_new = (d_new * d_new) << scale_bits;
+                let delta_dist = dist_new - dist_cur;
+                let new_bits = (if new_abs == 0 { sig0 } else { sig1 }) + mag_bits(new_abs as u32);
+                let delta_bits = new_bits - old_bits;
+                let cost =
+                    delta_dist.saturating_add(((rate_q8 as i128 * delta_bits as i128) >> 8) as i64);
+                if cost < min_cost {
+                    min_cost = cost;
+                    final_change = delta;
+                    min_blk = blk;
+                }
+            }
+        }
+
+        if min_blk == usize::MAX || final_change == 0 {
+            min_blk = first_blk;
+            final_change = 1;
+        }
+        if levels[min_blk] == 32767 || levels[min_blk] == -32768 {
+            final_change = -1;
+        }
+        if levels[min_blk] == 0 {
+            nnz += 1;
+            levels[min_blk] = if coeffs[min_blk] >= 0 { 1 } else { -1 };
+        } else {
+            let sign = levels[min_blk].signum() as i32;
+            let new_abs = levels[min_blk].unsigned_abs() as i32 + final_change;
+            if new_abs == 0 {
+                nnz -= 1;
+                levels[min_blk] = 0;
+            } else {
+                levels[min_blk] = (sign * new_abs) as i16;
+            }
+        }
+    }
+    nnz
 }
 
 /// HEVC sign-data-hiding: make each qualifying coding group's first significant
@@ -768,6 +1109,33 @@ pub fn apply_sign_data_hiding(
         }
     }
     nnz
+}
+
+#[allow(clippy::too_many_arguments)]
+fn residual_syntax_ts<S: CabacSyntax>(
+    sink: &mut S,
+    ctxs: &mut Contexts,
+    coeffs: &[i16],
+    log2_size: u8,
+    c_idx: u8,
+    scan_order: ScanOrder,
+    sign_data_hiding: bool,
+    ts_enabled: bool,
+    transform_skip: bool,
+) {
+    if ts_enabled && log2_size <= 2 {
+        let ci = ctx::TRANSFORM_SKIP_FLAG + if c_idx > 0 { 1 } else { 0 };
+        sink.encode_bin(transform_skip as u8, ctxs.get(ci));
+    }
+    residual_syntax(
+        sink,
+        ctxs,
+        coeffs,
+        log2_size,
+        c_idx,
+        scan_order,
+        sign_data_hiding,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

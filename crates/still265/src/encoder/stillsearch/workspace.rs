@@ -118,6 +118,7 @@ pub(super) struct RootTuCandidate {
     pub(super) dist: u64,
     pub(super) frac_bits: u64,
     pub(super) rd_frac_bits: u64,
+    pub(super) transform_skip: bool,
     /// Block to push to the overlay: reconstruction when coded, the intra
     /// prediction when the zero-residual outcome won.
     pub(super) push_block: Vec<u8>,
@@ -134,6 +135,7 @@ impl RootTuCandidate {
         dist: u64,
         frac_bits: u64,
         rd_frac_bits: u64,
+        transform_skip: bool,
         push_block: &[u8],
         levels: &[i16],
     ) {
@@ -142,6 +144,7 @@ impl RootTuCandidate {
         self.dist = dist;
         self.frac_bits = frac_bits;
         self.rd_frac_bits = rd_frac_bits;
+        self.transform_skip = transform_skip;
         self.push_block.clear();
         self.push_block.extend_from_slice(push_block);
         self.levels.clear();

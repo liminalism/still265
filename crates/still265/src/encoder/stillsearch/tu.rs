@@ -234,6 +234,11 @@ where
         // Read residual pricing from the exact policy template.
         let residual_pricing = match state.effort_template.luma.exact.residual_price {
             crate::effort::ResidualPriceLevel::Exact => ResidualPricingMode::Exact,
+            crate::effort::ResidualPriceLevel::Approx
+                if super::env::fast_static_price_enabled() =>
+            {
+                ResidualPricingMode::Static
+            }
             _ => ResidualPricingMode::Skip,
         };
         let tt_quant = self.tt_search_quant(state);
@@ -605,6 +610,8 @@ where
                     == crate::effort::ResidualPriceLevel::Exact,
             ) {
                 ResidualPricingMode::Exact
+            } else if super::env::fast_static_price_enabled() {
+                ResidualPricingMode::Static
             } else {
                 ResidualPricingMode::Skip
             },
@@ -663,6 +670,8 @@ where
                     == crate::effort::ResidualPriceLevel::Exact,
             ) {
                 ResidualPricingMode::Exact
+            } else if super::env::fast_static_price_enabled() {
+                ResidualPricingMode::Static
             } else {
                 ResidualPricingMode::Skip
             },
@@ -843,6 +852,8 @@ where
                 == crate::effort::ResidualPriceLevel::Exact,
         ) {
             ResidualPricingMode::Exact
+        } else if super::env::fast_static_price_enabled() {
+            ResidualPricingMode::Static
         } else {
             ResidualPricingMode::Skip
         };

@@ -97,6 +97,85 @@ fn x265_last_stop_enabled() -> bool {
     })
 }
 
+/// Enable coding-group-aware Stage (b) last-significant-position pricing
+/// (`BPG_RDOQ_CG_LAST`, default ON; `0` disables). Accounts for CSBF=0/1 on
+/// middle CGs and inferred pos-0 significance instead of charging 16
+/// sig_coeff_flag=0 bins per empty CG.
+fn cg_last_enabled() -> bool {
+    use std::sync::OnceLock;
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("BPG_RDOQ_CG_LAST")
+            .ok()
+            .map(|s| {
+                !matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            })
+            .unwrap_or(true)
+    })
+}
+
+/// Radial frequency-ramped distortion weight (`BPG_RDOQ_FREQ_WEIGHT`, default
+/// `1.20`, clamped to `0.5..=2.0`; set `1.0` for flat). LF AC coefficients get
+/// weight `a` and Nyquist corner gets `1/a`, smoothly interpolated by
+/// `(x + y) / (2 * (size - 1))`.
+fn rdoq_freq_weight_param() -> f64 {
+    use std::sync::OnceLock;
+    static V: OnceLock<f64> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("BPG_RDOQ_FREQ_WEIGHT")
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.clamp(0.5, 2.0))
+            .unwrap_or(1.20)
+    })
+}
+
+/// Precomputed Q8 frequency distortion multiplier LUT indexed by `x + y`
+/// for `size` in `{8, 16, 32}`. Zero float overhead in the hot RDOQ loop.
+fn freq_dist_weight_lut(log2_size: u8, param: f64) -> [i64; 64] {
+    let mut lut = [256i64; 64];
+    if param == 1.0 || log2_size < 3 {
+        return lut;
+    }
+    let size = 1usize << log2_size;
+    let max_sum = (2 * (size - 1)) as f64;
+    let w_lf = param;
+    let w_hf = 1.0 / param;
+    for s in 1..=(2 * (size - 1)).min(63) {
+        let r = s as f64 / max_sum;
+        let w = w_lf + (w_hf - w_lf) * r;
+        lut[s] = (w * 256.0).round().max(1.0) as i64;
+    }
+    lut
+}
+
+fn cached_freq_lut(log2_size: u8) -> Option<&'static [i64; 64]> {
+    use std::sync::OnceLock;
+    static LUTS: OnceLock<Option<[[i64; 64]; 3]>> = OnceLock::new();
+    let table = LUTS.get_or_init(|| {
+        let p = rdoq_freq_weight_param();
+        if p == 1.0 {
+            None
+        } else {
+            Some([
+                freq_dist_weight_lut(3, p),
+                freq_dist_weight_lut(4, p),
+                freq_dist_weight_lut(5, p),
+            ])
+        }
+    });
+    match (table, log2_size) {
+        (Some(t), 3) => Some(&t[0]),
+        (Some(t), 4) => Some(&t[1]),
+        (Some(t), 5) => Some(&t[2]),
+        _ => None,
+    }
+}
+
 /// Number of `coeff_abs_level_remaining` bins for `value` at Rice parameter
 /// `rice` (truncated-Rice prefix + EGk), matching `encode_coeff_abs_level_remaining`.
 pub(crate) fn rice_bins(value: u32, rice: u32) -> u32 {
@@ -1041,13 +1120,20 @@ pub fn rdoq_single_scan_into<'scratch>(
     // (b)/(c) comparisons consistent with the per-record uncoded costs. The
     // trimmed tail never contains the DC position (its ranks are strictly
     // above `last_sig_rank >= 0`), so `psy_predicted`'s AC gate is enough.
+    let freq_lut = cached_freq_lut(log2_size);
+
     let mut tail_zero_dist = 0i64;
     for &(sbx, sby) in scan_sub[kept_cgs..].iter() {
         let row0 = sby as usize * 4 * size + sbx as usize * 4;
         for &(px, py) in scan_pos.iter() {
             let idx = row0 + py as usize * size + px as usize;
             let abs = coeffs[idx].unsigned_abs() as i64;
-            tail_zero_dist += (abs * abs) << scale_bits;
+            let mut d0 = (abs * abs) << scale_bits;
+            if let Some(lut) = freq_lut {
+                let s = (sbx as usize + sby as usize) * 4 + px as usize + py as usize;
+                d0 = (d0 * lut[s]) >> 8;
+            }
+            tail_zero_dist += d0;
             if let Some(predicted) = psy_predicted(idx) {
                 tail_zero_dist -= psy_value(predicted);
             }
@@ -1060,7 +1146,12 @@ pub fn rdoq_single_scan_into<'scratch>(
             let (px, py) = scan_pos[pos];
             let idx = row0 + py as usize * size + px as usize;
             let abs = coeffs[idx].unsigned_abs() as i64;
-            tail_zero_dist += (abs * abs) << scale_bits;
+            let mut d0 = (abs * abs) << scale_bits;
+            if let Some(lut) = freq_lut {
+                let s = (sbx as usize + sby as usize) * 4 + px as usize + py as usize;
+                d0 = (d0 * lut[s]) >> 8;
+            }
+            tail_zero_dist += d0;
             if let Some(predicted) = psy_predicted(idx) {
                 tail_zero_dist -= psy_value(predicted);
             }
@@ -1069,6 +1160,7 @@ pub fn rdoq_single_scan_into<'scratch>(
 
     // --- Stage (a): per-coefficient level decision, reverse sub-block scan. ---
     let mut coded_sb_flags = [0u8; 8];
+    let mut cg_sig1_pos0 = [0u64; 64];
     // `level2` coding-group state carried across groups (x265 `rdoqQuant`):
     // `prev_cg_c1` is the previous coded group's final greater1 context, used to
     // bump `ctxSet` for the next group.
@@ -1107,6 +1199,7 @@ pub fn rdoq_single_scan_into<'scratch>(
 
         let sig_row =
             crate::residual::sig_ctx_row(log2_size, c_idx, scan_idx, !cg_is_not_dc, prev_csbf);
+        cg_sig1_pos0[sb_i] = bits(sig_row[0] as usize, 1);
         let mut sb_has_sig = false;
         // Positions above the last significant rank in the last group carry no
         // record (their zeroing distortion lives in `tail_zero_dist`).
@@ -1129,7 +1222,11 @@ pub fn rdoq_single_scan_into<'scratch>(
             // levels, the stage-(b) zeroing suffixes, and the stage-(c)
             // sub-block zeroing sums.
             let predicted = psy_predicted(idx);
+            let freq_w = freq_lut.map_or(256, |lut| lut[x + y]);
             let mut dist0 = (abs * abs) << scale_bits;
+            if freq_lut.is_some() {
+                dist0 = (dist0 * freq_w) >> 8;
+            }
             if let Some(predicted) = predicted {
                 dist0 -= psy_value(predicted);
             }
@@ -1177,6 +1274,9 @@ pub fn rdoq_single_scan_into<'scratch>(
                 let unquant = dq.apply(l as i16) as i64;
                 let dl = abs - unquant;
                 let mut dist = (dl * dl) << scale_bits;
+                if freq_lut.is_some() {
+                    dist = (dist * freq_w) >> 8;
+                }
                 if let Some(predicted) = predicted {
                     // quant.cpp:972,1004-1007: credit the candidate for the
                     // AC energy it reconstructs. The unquantized level is an
@@ -1282,7 +1382,114 @@ pub fn rdoq_single_scan_into<'scratch>(
     };
 
     let last_stop = x265_last_stop_enabled();
-    if last_stop {
+    let cg_last = cg_last_enabled();
+    if cg_last && kept_cgs > 1 {
+        // Compute exact middle-CG cost for each non-DC CG `1..last_cg`:
+        // an empty CG pays 1 CSBF=0 bin + dist0 (NOT 16 sig_coeff_flag=0 bins);
+        // a coded middle CG pays min(CSBF=1 + sum(rd_normal) - implied_pos0, CSBF=0 + sum(dist0)).
+        let mut cg_mid_cost = [0i64; 64];
+        let mut mid_coded = coded_sb_flags;
+        for sb_i in (1..last_cg).rev() {
+            let (sbx, sby) = scan_sub[sb_i];
+            let (sbx, sby) = (sbx as usize, sby as usize);
+            let right = sbx + 1 < sb_width && (mid_coded[sby] & (1u8 << (sbx + 1))) != 0;
+            let below = sby + 1 < sb_width && (mid_coded[sby + 1] & (1u8 << sbx)) != 0;
+            let csbf_ci = ctx::CODED_SUB_BLOCK_FLAG
+                + ((right || below) as usize)
+                + if c_idx > 0 { 2 } else { 0 };
+            let start = sb_i * 16;
+            let end = start + 16;
+            let mut sum_zero = 0i64;
+            let mut sum_normal = 0i64;
+            let mut nz_count = 0u32;
+            for rank in start..end {
+                sum_zero += recs[rank].dist0;
+                sum_normal += recs[rank].rd_normal;
+                if recs[rank].level != 0 {
+                    nz_count += 1;
+                }
+            }
+            let cg_zero = rate(bits(csbf_ci, 0)) + sum_zero;
+            if nz_count == 0 {
+                cg_mid_cost[sb_i] = cg_zero;
+            } else {
+                let mut cg_keep = rate(bits(csbf_ci, 1)) + sum_normal;
+                if nz_count == 1 && recs[start].level != 0 {
+                    // H.265 7.3.8.11: inferSbDcSigCoeffFlag infers pos-0 sig=1
+                    cg_keep -= rate(cg_sig1_pos0[sb_i]);
+                }
+                if cg_zero < cg_keep {
+                    cg_mid_cost[sb_i] = cg_zero;
+                    mid_coded[sby] &= !(1u8 << sbx);
+                } else {
+                    cg_mid_cost[sb_i] = cg_keep;
+                }
+            }
+        }
+
+        if last_stop {
+            let mut cg_prefix = [0i64; 64];
+            let mut pref = 0i64;
+            for sb_i in 0..kept_cgs {
+                cg_prefix[sb_i] = pref;
+                if sb_i == 0 {
+                    for rank in 0..16.min(total) {
+                        pref += recs[rank].rd_normal;
+                    }
+                } else if sb_i < last_cg {
+                    pref += cg_mid_cost[sb_i];
+                }
+            }
+            'rev_cg: for sb_i in (0..kept_cgs).rev() {
+                let start = sb_i * 16;
+                let end = (start + 16).min(total);
+                let mut in_cg = [0i64; 17];
+                for pos in 0..(end - start) {
+                    in_cg[pos + 1] = in_cg[pos] + recs[start + pos].rd_normal;
+                }
+                for pos in (0..(end - start)).rev() {
+                    let p = start + pos;
+                    if recs[p].level == 0 {
+                        continue;
+                    }
+                    let lp = rate(last_bits_for_rec(&recs[p]));
+                    let cost =
+                        cg_prefix[sb_i] + in_cg[pos] + recs[p].rd_last + suff_zero[p + 1] + lp;
+                    if cost < best_cost {
+                        best_cost = cost;
+                        best_last = p as isize;
+                    }
+                    if recs[p].level.unsigned_abs() > 1 {
+                        break 'rev_cg;
+                    }
+                }
+            }
+        } else {
+            let mut prefix_before_cg = 0i64;
+            for sb_i in 0..kept_cgs {
+                let start = sb_i * 16;
+                let end = (start + 16).min(total);
+                let mut in_cg_pref = 0i64;
+                for p in start..end {
+                    if recs[p].level != 0 {
+                        let lp = rate(last_bits_for_rec(&recs[p]));
+                        let cost =
+                            prefix_before_cg + in_cg_pref + recs[p].rd_last + suff_zero[p + 1] + lp;
+                        if cost < best_cost {
+                            best_cost = cost;
+                            best_last = p as isize;
+                        }
+                    }
+                    in_cg_pref += recs[p].rd_normal;
+                }
+                if sb_i == 0 {
+                    prefix_before_cg += in_cg_pref;
+                } else if sb_i < last_cg {
+                    prefix_before_cg += cg_mid_cost[sb_i];
+                }
+            }
+        }
+    } else if last_stop {
         // Prefix RD of coding ranks 0..k as normal coefficients. Only the
         // diagnostic reverse-scan envelope needs random prefix lookup; the
         // default forward scan below carries the prefix in a scalar and avoids
@@ -1365,9 +1572,17 @@ pub fn rdoq_single_scan_into<'scratch>(
 
             let mut keep = rate(bits(csbf_ci, 1));
             let mut zero = rate(bits(csbf_ci, 0));
-            for rank in sb_scan * 16..(sb_scan + 1) * 16 {
+            let mut nz_count = 0u32;
+            let start = sb_scan * 16;
+            for rank in start..start + 16 {
                 keep += recs[rank].rd_normal;
                 zero += recs[rank].dist0;
+                if recs[rank].level != 0 {
+                    nz_count += 1;
+                }
+            }
+            if cg_last && nz_count == 1 && recs[start].level != 0 {
+                keep -= rate(cg_sig1_pos0[sb_scan]);
             }
 
             // Keep/zero uses frozen contexts and ignores the prev_csbf context

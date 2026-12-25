@@ -72,6 +72,7 @@ fn plan_block(block: PlanBlock, coeffs: &CoeffArena) -> CodedBlock {
             .unwrap_or_default(),
         cbf: block.cbf,
         frac_bits: block.frac_bits,
+        transform_skip: block.transform_skip,
     }
 }
 

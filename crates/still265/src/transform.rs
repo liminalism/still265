@@ -73,6 +73,19 @@ pub fn quantize_into(
     bit_depth: u8,
     levels: &mut Vec<i16>,
 ) -> u32 {
+    levels.clear();
+    levels.resize(coeffs.len(), 0);
+    quantize_into_slice(coeffs, log2_size, qp, bit_depth, levels)
+}
+
+/// Stack-friendly forward quantization into a caller-provided slice of equal length.
+pub fn quantize_into_slice(
+    coeffs: &[i16],
+    log2_size: u8,
+    qp: i32,
+    bit_depth: u8,
+    levels: &mut [i16],
+) -> u32 {
     let per = qp / 6;
     let rem = (qp % 6) as usize;
     let transform_shift = MAX_TR_DYNAMIC_RANGE - bit_depth as i32 - log2_size as i32;
@@ -83,8 +96,6 @@ pub fn quantize_into(
     let add = (171i64 << (qbits - 9)) as i32;
     let scale = QUANT_SCALE[rem];
 
-    levels.clear();
-    levels.resize(coeffs.len(), 0);
     // Dispatched (scalar or `wide`-SIMD) forward-quant kernel; see [`primitives`].
     primitives::quantize(coeffs, levels, scale, add, qbits)
 }

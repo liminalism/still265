@@ -11,6 +11,7 @@ pub(super) struct CodedBlock {
     pub(super) levels: Vec<i16>,
     pub(super) cbf: bool,
     pub(super) frac_bits: u64,
+    pub(super) transform_skip: bool,
 }
 
 /// A reconstructed-and-recorded leaf transform unit's coded data.

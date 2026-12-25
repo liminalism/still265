@@ -19,6 +19,8 @@ pub(super) struct PlanBlock {
     pub(super) dist: u64,
     /// Fractional bits included in the search RD cost (CBF + residual syntax).
     pub(super) rd_frac_bits: u64,
+    /// True when this 4x4 block is coded with HEVC `transform_skip_flag = 1`.
+    pub(super) transform_skip: bool,
 }
 
 impl PlanBlock {
@@ -29,6 +31,7 @@ impl PlanBlock {
             frac_bits: 0,
             dist: 0,
             rd_frac_bits: 0,
+            transform_skip: false,
         }
     }
 }

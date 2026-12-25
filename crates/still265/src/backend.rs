@@ -46,7 +46,7 @@ impl RustStillHevcEncoder {
         Self {
             effort,
             debug_stats: false,
-            sao: SaoMode::Off,
+            sao: SaoMode::On,
             deblock: DeblockMode::On,
             adaptive_qp: false,
             aq_mode: crate::AqMode::Off,
@@ -108,7 +108,7 @@ impl RustStillHevcEncoder {
         self
     }
 
-    /// Enable the conservative SAO encoder (see `still265::sao`). Off by default.
+    /// Toggle the RD-aware SAO encoder (see `still265::sao`). On by default.
     pub fn with_sao(mut self, sao: SaoMode) -> Self {
         self.sao = sao;
         self
@@ -149,8 +149,8 @@ impl Default for RustStillHevcEncoder {
 /// Encoder-side lossless/alpha are not yet implemented; the decoder
 /// (`bpg-hevc-decode`) can still decode third-party streams that use them.
 /// Deblocking is implemented and enabled by default (see
-/// [`crate::DeblockMode`]). SAO is implemented as a conservative
-/// band-offset/edge-offset encoder (see [`crate::sao`]), off by default
+/// [`crate::DeblockMode`]). RD-aware SAO (band-offset / edge-offset with merge
+/// competition, see [`crate::sao`]) is enabled by default
 /// ([`RustStillHevcEncoder::with_sao`]).
 const CAPS: HevcBackendCaps = HevcBackendCaps {
     bit_depths: &[8, 10, 12],

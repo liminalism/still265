@@ -32,10 +32,13 @@ pub fn sao_c_max(bit_depth: u8) -> u32 {
     (1u32 << (bit_depth.min(10) - 5)) - 1
 }
 
-/// `1 << (bitDepth - Min(bitDepth, 10))`: the scale factor between a coded
-/// `sao_offset_abs` and the actual sample-domain offset.
-pub fn sao_offset_scale(bit_depth: u8) -> i32 {
-    1i32 << bit_depth.saturating_sub(bit_depth.min(10))
+/// Scale factor between a coded `sao_offset_abs` and the actual sample-domain
+/// offset. Per H.265 7.4.3.3.2 / 7.4.9.3, when `pps_range_extension` is absent
+/// (`pps_extension_present_flag == 0`, as written by our PPS),
+/// `log2_sao_offset_scale_luma` and `log2_sao_offset_scale_chroma` default to 0,
+/// so the multiplier is 1 at all bit depths (8, 10, and 12).
+pub fn sao_offset_scale(_bit_depth: u8) -> i32 {
+    1
 }
 
 /// Per-`edgeIdx` (0..=4) accumulators for one CTB/component/`eo_class`:
@@ -58,6 +61,170 @@ pub struct BoStats {
 fn offset_reduction(sum: i64, count: u32, applied_offset: i32) -> i64 {
     let off = applied_offset as i64;
     2 * off * sum - count as i64 * off * off
+}
+
+/// Bypass bits for `sao_offset_abs` truncated unary with max `c_max`.
+#[inline]
+pub fn sao_offset_tu_bits(abs_scaled: u32, c_max: u32) -> u32 {
+    let v = abs_scaled.min(c_max);
+    v + if v < c_max { 1 } else { 0 }
+}
+
+/// RD-optimized Edge Offset search: chooses each category offset minimizing
+/// `-dist_weight * reduction + lambda * offset_bits`, returning `(offsets, sse_reduction, offset_bits)`.
+pub fn eo_offsets_and_rd(
+    stats: &EoStats,
+    bit_depth: u8,
+    lambda: f64,
+    dist_weight: f64,
+) -> ([i8; 4], i64, u32) {
+    let c_max = sao_c_max(bit_depth) as i32;
+    let scale = sao_offset_scale(bit_depth);
+    let mut offsets = [0i8; 4];
+    let mut total_reduction = 0i64;
+    let mut total_bits = 0u32;
+
+    const CATS: [(usize, usize, i64); 4] = [(0, 0, 1), (1, 1, 1), (2, 3, -1), (3, 4, -1)];
+    for (out_idx, edge_idx, sign) in CATS {
+        let count = stats.count[edge_idx];
+        let zero_bits = sao_offset_tu_bits(0, c_max as u32);
+        let mut best_off = 0i32;
+        let mut best_red = 0i64;
+        let mut best_bits = zero_bits;
+        let mut best_rd = lambda * zero_bits as f64;
+
+        if count > 0 {
+            let sum = stats.sum[edge_idx];
+            let raw = (sign as f64 * (sum as f64 / count as f64)) / scale as f64;
+            let hi = (raw.ceil() as i32).clamp(0, c_max);
+            for mag in 1..=hi {
+                let applied = (sign * (mag * scale) as i64) as i32;
+                let r = offset_reduction(sum, count, applied);
+                let b = sao_offset_tu_bits(mag as u32, c_max as u32);
+                let rd = -dist_weight * r as f64 + lambda * b as f64;
+                if rd < best_rd {
+                    best_rd = rd;
+                    best_off = mag * scale;
+                    best_red = r;
+                    best_bits = b;
+                }
+            }
+        }
+        offsets[out_idx] = best_off as i8;
+        total_reduction += best_red;
+        total_bits += best_bits;
+    }
+    (offsets, total_reduction, total_bits)
+}
+
+/// RD-optimized Band Offset search: chooses the best 4 consecutive bands and
+/// per-band signed offsets minimizing `-dist_weight * reduction + lambda * offset_bits`.
+pub fn bo_offsets_and_rd(
+    stats: &BoStats,
+    bit_depth: u8,
+    lambda: f64,
+    dist_weight: f64,
+) -> (u8, [i8; 4], i64, u32) {
+    let c_max = sao_c_max(bit_depth) as i32;
+    let scale = sao_offset_scale(bit_depth);
+    let zero_bits = sao_offset_tu_bits(0, c_max as u32);
+
+    // Precompute best RD offset for each of the 32 bands once.
+    let mut band_off = [0i8; 32];
+    let mut band_red = [0i64; 32];
+    let mut band_bits = [zero_bits; 32];
+    let mut band_rd = [lambda * zero_bits as f64; 32];
+
+    for band in 0..32usize {
+        let count = stats.count[band];
+        if count == 0 {
+            continue;
+        }
+        let sum = stats.sum[band];
+        let sign = if sum >= 0 { 1i32 } else { -1i32 };
+        let raw = (sum.abs() as f64 / count as f64) / scale as f64;
+        let hi = (raw.ceil() as i32).clamp(0, c_max);
+        for mag in 1..=hi {
+            let applied = sign * mag * scale;
+            let r = offset_reduction(sum, count, applied);
+            // BO codes TU(mag) + 1 sign bit when mag > 0
+            let b = sao_offset_tu_bits(mag as u32, c_max as u32) + 1;
+            let rd = -dist_weight * r as f64 + lambda * b as f64;
+            if rd < band_rd[band] {
+                band_rd[band] = rd;
+                band_off[band] = applied as i8;
+                band_red[band] = r;
+                band_bits[band] = b;
+            }
+        }
+    }
+
+    let mut best_pos = 0u8;
+    let mut best_offsets = [0i8; 4];
+    let mut best_red = 0i64;
+    let mut best_bits = 4 * zero_bits;
+    let mut best_rd = f64::INFINITY;
+
+    for start in 0..32usize {
+        let mut rd = 0.0;
+        let mut red = 0i64;
+        let mut bits = 0u32;
+        let mut offs = [0i8; 4];
+        for i in 0..4 {
+            let b = (start + i) & 31;
+            rd += band_rd[b];
+            red += band_red[b];
+            bits += band_bits[b];
+            offs[i] = band_off[b];
+        }
+        if rd < best_rd {
+            best_rd = rd;
+            best_pos = start as u8;
+            best_offsets = offs;
+            best_red = red;
+            best_bits = bits;
+        }
+    }
+    (best_pos, best_offsets, best_red, best_bits)
+}
+
+/// Evaluate exact SSE reduction of applying an existing `SaoInfo` component
+/// (e.g. from left or up merge neighbor) against already-collected CTB stats.
+pub fn eval_sao_component_reduction(
+    info: &crate::internal::bpg_hevc_decode::hevc::sao::SaoInfo,
+    c_idx: usize,
+    bo_stats: &BoStats,
+    eo_stats: &[EoStats; 4],
+) -> i64 {
+    match info.sao_type_idx[c_idx] {
+        0 => 0,
+        1 => {
+            let start = info.sao_band_position[c_idx] as usize;
+            let mut red = 0i64;
+            for i in 0..4 {
+                let off = info.sao_offset_val[c_idx][i] as i32;
+                if off != 0 {
+                    let b = (start + i) & 31;
+                    red += offset_reduction(bo_stats.sum[b], bo_stats.count[b], off);
+                }
+            }
+            red
+        }
+        2 => {
+            let cls = (info.sao_eo_class[c_idx] as usize).min(3);
+            let st = &eo_stats[cls];
+            const CATS: [(usize, usize, i32); 4] = [(0, 0, 1), (1, 1, 1), (2, 3, -1), (3, 4, -1)];
+            let mut red = 0i64;
+            for (out_idx, edge_idx, sign) in CATS {
+                let mag = info.sao_offset_val[c_idx][out_idx] as i32;
+                if mag != 0 {
+                    red += offset_reduction(st.sum[edge_idx], st.count[edge_idx], sign * mag);
+                }
+            }
+            red
+        }
+        _ => 0,
+    }
 }
 
 /// Given the per-`edgeIdx` statistics for one `eo_class`, choose the offset

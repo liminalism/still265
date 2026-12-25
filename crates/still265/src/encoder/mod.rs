@@ -6,6 +6,102 @@
 
 mod aq;
 mod stillsearch;
+
+pub(crate) fn deblock_offset_div2() -> i8 {
+    stillsearch::env::deblock_offset_div2()
+}
+
+/// Fast (<0.2 ms) screen-content / synthetic-graphics detector for gating
+/// 4x4 HEVC transform skip (`BPG_TRANSFORM_SKIP=auto`).
+///
+/// Natural photographs have sensor noise and lens PSF that blur edges across
+/// multiple pixels, so exact-flat (`d == 0`) adjacent to sharp step edges
+/// (`|d| >= 16` in 8-bit) is rare. Smooth gradients have high flat fraction
+/// but zero sharp edges. UI screenshots, diagrams, text, and synthetic color
+/// bars exhibit both exact flat spans and sharp flat-to-step transitions.
+fn detect_screen_content_for_ts(src: Source<'_>, width: u32, height: u32, bit_depth: u8) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 16 || h < 16 || src.y.len() < w * h {
+        return false;
+    }
+    let edge_thresh = 16i32 << bit_depth.saturating_sub(8);
+    let step_y = (h / 96).max(1);
+    let mut total = 0u64;
+    let mut flat = 0u64;
+    let mut sharp = 0u64;
+    let mut step_edges = 0u64;
+
+    let mut y = 0usize;
+    while y + 2 < h {
+        let row0 = &src.y[y * w..(y + 1) * w];
+        let row1 = &src.y[(y + 1) * w..(y + 2) * w];
+        let row2 = &src.y[(y + 2) * w..(y + 3) * w];
+        // Horizontal flat & step-edge check along row0.
+        for x in 1..(w - 1) {
+            let a = row0[x - 1] as i32;
+            let b = row0[x] as i32;
+            let c = row0[x + 1] as i32;
+            let d0 = (b - a).abs();
+            let d1 = (c - b).abs();
+            total += 1;
+            if d0 == 0 {
+                flat += 1;
+                if d1 >= edge_thresh {
+                    step_edges += 1;
+                }
+            } else if d0 >= edge_thresh {
+                sharp += 1;
+                if d1 == 0 {
+                    step_edges += 1;
+                }
+            }
+        }
+        // Vertical flat & step-edge check across (row0, row1, row2) at stride 2.
+        let mut x = 0usize;
+        while x < w {
+            let a = row0[x] as i32;
+            let b = row1[x] as i32;
+            let c = row2[x] as i32;
+            let d0 = (b - a).abs();
+            let d1 = (c - b).abs();
+            total += 1;
+            if d0 == 0 {
+                flat += 1;
+                if d1 >= edge_thresh {
+                    step_edges += 1;
+                }
+            } else if d0 >= edge_thresh {
+                sharp += 1;
+                if d1 == 0 {
+                    step_edges += 1;
+                }
+            }
+            x += 2;
+        }
+        y += step_y;
+    }
+
+    if total == 0 {
+        return false;
+    }
+    let flat_frac = flat as f64 / total as f64;
+    let sharp_frac = sharp as f64 / total as f64;
+    let step_frac = step_edges as f64 / total as f64;
+    let step_ratio = if sharp > 0 {
+        step_edges as f64 / sharp as f64
+    } else {
+        0.0
+    };
+    let is_screen = flat_frac >= 0.25 && step_frac >= 0.005 && step_ratio >= 0.25;
+    if std::env::var_os("BPG_TS_DEBUG").is_some() {
+        eprintln!(
+            "TS_AUTO {}x{}: flat={:.4} sharp={:.4} step={:.4} step/sharp={:.4} -> {}",
+            w, h, flat_frac, sharp_frac, step_frac, step_ratio, is_screen
+        );
+    }
+    is_screen
+}
 mod syntax;
 mod types;
 mod write;
@@ -40,6 +136,9 @@ pub(super) struct Encoder<'a> {
     pub(super) ct_depth_stride: usize,
     pub(super) deblock: bool,
     pub(super) sign_data_hiding: bool,
+    /// Whether 4x4 HEVC transform skip is active for this picture (gated by
+    /// `BPG_TRANSFORM_SKIP=auto|1|0`, written into PPS `transform_skip_enabled_flag`).
+    pub(super) transform_skip_active: bool,
     // `AqState` is `pub(super)` within `encoder::aq` (visible to `encoder` and
     // its descendants only); this field is scoped to match rather than
     // widening `AqState` to crate-visible, since nothing outside `encoder`
@@ -363,6 +462,9 @@ impl<'a> Encoder<'a> {
     /// map cell, so rows are distributed round-robin over scoped threads —
     /// byte-identical to the serial scan.
     fn decide_sao_map(&self, ctb_size: u32) -> SaoMap {
+        if stillsearch::env::sao_rd_enabled() {
+            return self.decide_sao_map_rd(ctb_size);
+        }
         let ctbs_x = self.display_width.div_ceil(ctb_size);
         let ctbs_y = self.display_height.div_ceil(ctb_size);
         let mut map = SaoMap::new(ctbs_x, ctbs_y);
@@ -388,6 +490,266 @@ impl<'a> Encoder<'a> {
                 });
             }
         });
+        map
+    }
+
+    /// RD-aware SAO decision with parallel statistics collection and sequential
+    /// CTB-raster RD competition among {New(Off/BO/EO), MergeLeft, MergeUp}.
+    fn decide_sao_map_rd(&self, ctb_size: u32) -> SaoMap {
+        #[derive(Default)]
+        struct CtbSaoStats {
+            y_bo: sao::BoStats,
+            y_eo: [sao::EoStats; 4],
+            cb_bo: sao::BoStats,
+            cb_eo: [sao::EoStats; 4],
+            cr_bo: sao::BoStats,
+            cr_eo: [sao::EoStats; 4],
+        }
+
+        let ctbs_x = self.display_width.div_ceil(ctb_size);
+        let ctbs_y = self.display_height.div_ceil(ctb_size);
+        let total = (ctbs_x * ctbs_y) as usize;
+        let mut all_stats: Vec<CtbSaoStats> = (0..total).map(|_| CtbSaoStats::default()).collect();
+
+        let (sub_x, sub_y) = self.frame.chroma_subsampling();
+        let (luma_w, luma_h) = self.frame.component_dims(0);
+        let (chroma_w, chroma_h) = if self.cat == 0 {
+            (0, 0)
+        } else {
+            self.frame.component_dims(1)
+        };
+
+        let collect_row = |ctb_y: u32, row_stats: &mut [CtbSaoStats]| {
+            let y0 = ctb_y * ctb_size;
+            let ly_end = (y0 + ctb_size).min(luma_h);
+            let cy0 = y0 / sub_y;
+            let cy_end = (cy0 + ctb_size / sub_y).min(chroma_h);
+            for (ctb_x, st) in row_stats.iter_mut().enumerate() {
+                let x0 = ctb_x as u32 * ctb_size;
+                let lx_end = (x0 + ctb_size).min(luma_w);
+                st.y_bo = self.sao_bo_stats(0, x0, y0, lx_end, ly_end);
+                for cls in 0..4u8 {
+                    st.y_eo[cls as usize] = self.sao_eo_stats(0, cls, x0, y0, lx_end, ly_end);
+                }
+                if self.cat != 0 {
+                    let cx0 = x0 / sub_x;
+                    let cx_end = (cx0 + ctb_size / sub_x).min(chroma_w);
+                    st.cb_bo = self.sao_bo_stats(1, cx0, cy0, cx_end, cy_end);
+                    st.cr_bo = self.sao_bo_stats(2, cx0, cy0, cx_end, cy_end);
+                    for cls in 0..4u8 {
+                        st.cb_eo[cls as usize] =
+                            self.sao_eo_stats(1, cls, cx0, cy0, cx_end, cy_end);
+                        st.cr_eo[cls as usize] =
+                            self.sao_eo_stats(2, cls, cx0, cy0, cx_end, cy_end);
+                    }
+                }
+            }
+        };
+
+        let workers = write::parallel_thread_count().min(ctbs_y as usize).max(1);
+        if workers <= 1 {
+            for (ctb_y, row) in all_stats.chunks_mut(ctbs_x as usize).enumerate() {
+                collect_row(ctb_y as u32, row);
+            }
+        } else {
+            let mut worker_rows: Vec<Vec<(u32, &mut [CtbSaoStats])>> =
+                (0..workers).map(|_| Vec::new()).collect();
+            for (ctb_y, row) in all_stats.chunks_mut(ctbs_x as usize).enumerate() {
+                worker_rows[ctb_y % workers].push((ctb_y as u32, row));
+            }
+            std::thread::scope(|scope| {
+                for rows in worker_rows {
+                    scope.spawn(move || {
+                        for (ctb_y, row) in rows {
+                            collect_row(ctb_y, row);
+                        }
+                    });
+                }
+            });
+        }
+
+        let mut map = SaoMap::new(ctbs_x, ctbs_y);
+        let qp_y = self.aq.slice_qp_y;
+        let qp_c = types::chroma_qp_from_luma(qp_y, self.cat);
+        let lambda = 0.57 * 2.0f64.powf((qp_y - 12) as f64 / 3.0);
+        let w_c = stillsearch::env::chroma_dist_weight(self.cat, qp_y, qp_c);
+        let scale = crate::cabac::CabacEstimator::SCALE as f64;
+        let mut ctxs = crate::contexts::Contexts::new(qp_y);
+
+        let ctx_bits = |model: &crate::cabac::ContextModel, bin: u8| -> f64 {
+            model.entropy_bits(bin) as f64 / scale
+        };
+
+        for ctb_y in 0..ctbs_y {
+            for ctb_x in 0..ctbs_x {
+                let st = &all_stats[(ctb_y * ctbs_x + ctb_x) as usize];
+                let x0 = ctb_x * ctb_size;
+                let y0 = ctb_y * ctb_size;
+                let left_avail = ctb_x > 0 && self.same_tile_px(x0 - ctb_size, y0, x0, y0);
+                let up_avail = ctb_y > 0 && self.same_tile_px(x0, y0 - ctb_size, x0, y0);
+
+                let merge_m = ctxs.models[crate::contexts::ctx::SAO_MERGE_FLAG];
+                let type_m = ctxs.models[crate::contexts::ctx::SAO_TYPE_IDX];
+                let b_merge0 = ctx_bits(&merge_m, 0);
+                let b_merge1 = ctx_bits(&merge_m, 1);
+                let b_type0 = ctx_bits(&type_m, 0);
+                let b_type1 = ctx_bits(&type_m, 1);
+
+                // Overhead of NOT merging (merge_left=0 if avail, merge_up=0 if avail)
+                let no_merge_bits = (if left_avail { b_merge0 } else { 0.0 })
+                    + (if up_avail { b_merge0 } else { 0.0 });
+
+                // --- Candidate 1: New syntax (independent luma + shared chroma) ---
+                let mut new_info = SaoInfo::default();
+                let mut best_y_rd = lambda * b_type0; // Off
+                let mut best_y_red = 0i64;
+                // Luma BO
+                let (bo_pos, bo_off, bo_red, bo_obits) =
+                    sao::bo_offsets_and_rd(&st.y_bo, self.bit_depth, lambda, 1.0);
+                let bo_bits = b_type1 + 1.0 + bo_obits as f64 + 5.0; // type(1)+bypass(0)+offs+band(5)
+                let bo_rd = -(bo_red as f64) + lambda * bo_bits;
+                if bo_rd < best_y_rd && bo_red > 0 {
+                    best_y_rd = bo_rd;
+                    best_y_red = bo_red;
+                    new_info.sao_type_idx[0] = 1;
+                    new_info.sao_band_position[0] = bo_pos;
+                    new_info.sao_offset_val[0] = bo_off;
+                    new_info.sao_eo_class[0] = 0;
+                }
+                // Luma EO0..3
+                for cls in 0..4u8 {
+                    let (eo_off, eo_red, eo_obits) =
+                        sao::eo_offsets_and_rd(&st.y_eo[cls as usize], self.bit_depth, lambda, 1.0);
+                    let eo_bits = b_type1 + 1.0 + eo_obits as f64 + 2.0; // type(1)+bypass(1)+offs+class(2)
+                    let eo_rd = -(eo_red as f64) + lambda * eo_bits;
+                    if eo_rd < best_y_rd && eo_red > 0 {
+                        best_y_rd = eo_rd;
+                        best_y_red = eo_red;
+                        new_info.sao_type_idx[0] = 2;
+                        new_info.sao_eo_class[0] = cls;
+                        new_info.sao_offset_val[0] = eo_off;
+                        new_info.sao_band_position[0] = 0;
+                    }
+                }
+                let _ = best_y_red;
+
+                let mut best_c_rd = 0.0f64;
+                if self.cat != 0 {
+                    best_c_rd = lambda * b_type0; // Chroma Off
+                    // Chroma BO (shared type=1, independent band_pos & offsets for Cb/Cr)
+                    let (cb_pos, cb_off, cb_red, cb_obits) =
+                        sao::bo_offsets_and_rd(&st.cb_bo, self.bit_depth, lambda, w_c);
+                    let (cr_pos, cr_off, cr_red, cr_obits) =
+                        sao::bo_offsets_and_rd(&st.cr_bo, self.bit_depth, lambda, w_c);
+                    let c_bo_bits = b_type1 + 1.0 + (cb_obits + cr_obits) as f64 + 10.0;
+                    let c_bo_rd = -w_c * (cb_red + cr_red) as f64 + lambda * c_bo_bits;
+                    if c_bo_rd < best_c_rd && (cb_red + cr_red) > 0 {
+                        best_c_rd = c_bo_rd;
+                        new_info.sao_type_idx[1] = 1;
+                        new_info.sao_type_idx[2] = 1;
+                        new_info.sao_eo_class[1] = 0;
+                        new_info.sao_eo_class[2] = 0;
+                        new_info.sao_band_position[1] = cb_pos;
+                        new_info.sao_band_position[2] = cr_pos;
+                        new_info.sao_offset_val[1] = cb_off;
+                        new_info.sao_offset_val[2] = cr_off;
+                    }
+                    // Chroma EO0..3 (shared type=2 & eo_class, independent offsets for Cb/Cr)
+                    for cls in 0..4u8 {
+                        let (cb_off, cb_red, cb_obits) = sao::eo_offsets_and_rd(
+                            &st.cb_eo[cls as usize],
+                            self.bit_depth,
+                            lambda,
+                            w_c,
+                        );
+                        let (cr_off, cr_red, cr_obits) = sao::eo_offsets_and_rd(
+                            &st.cr_eo[cls as usize],
+                            self.bit_depth,
+                            lambda,
+                            w_c,
+                        );
+                        let c_eo_bits = b_type1 + 1.0 + (cb_obits + cr_obits) as f64 + 2.0;
+                        let c_eo_rd = -w_c * (cb_red + cr_red) as f64 + lambda * c_eo_bits;
+                        if c_eo_rd < best_c_rd && (cb_red + cr_red) > 0 {
+                            best_c_rd = c_eo_rd;
+                            new_info.sao_type_idx[1] = 2;
+                            new_info.sao_type_idx[2] = 2;
+                            new_info.sao_eo_class[1] = cls;
+                            new_info.sao_eo_class[2] = cls;
+                            new_info.sao_band_position[1] = 0;
+                            new_info.sao_band_position[2] = 0;
+                            new_info.sao_offset_val[1] = cb_off;
+                            new_info.sao_offset_val[2] = cr_off;
+                        }
+                    }
+                }
+
+                let mut best_info = new_info;
+                let mut best_rd = lambda * no_merge_bits + best_y_rd + best_c_rd;
+                let mut chosen_merge = 0u8; // 0 = new, 1 = left, 2 = up
+
+                // --- Candidate 2: MergeLeft ---
+                if left_avail {
+                    let left_info = *map.get(ctb_x - 1, ctb_y);
+                    let y_red =
+                        sao::eval_sao_component_reduction(&left_info, 0, &st.y_bo, &st.y_eo);
+                    let c_red = if self.cat != 0 {
+                        sao::eval_sao_component_reduction(&left_info, 1, &st.cb_bo, &st.cb_eo)
+                            + sao::eval_sao_component_reduction(&left_info, 2, &st.cr_bo, &st.cr_eo)
+                    } else {
+                        0
+                    };
+                    let rd = -(y_red as f64 + w_c * c_red as f64) + lambda * b_merge1;
+                    if rd < best_rd {
+                        best_rd = rd;
+                        best_info = left_info;
+                        chosen_merge = 1;
+                    }
+                }
+
+                // --- Candidate 3: MergeUp ---
+                if up_avail {
+                    let up_info = *map.get(ctb_x, ctb_y - 1);
+                    let y_red = sao::eval_sao_component_reduction(&up_info, 0, &st.y_bo, &st.y_eo);
+                    let c_red = if self.cat != 0 {
+                        sao::eval_sao_component_reduction(&up_info, 1, &st.cb_bo, &st.cb_eo)
+                            + sao::eval_sao_component_reduction(&up_info, 2, &st.cr_bo, &st.cr_eo)
+                    } else {
+                        0
+                    };
+                    let merge_up_bits = (if left_avail { b_merge0 } else { 0.0 }) + b_merge1;
+                    let rd = -(y_red as f64 + w_c * c_red as f64) + lambda * merge_up_bits;
+                    if rd < best_rd {
+                        best_info = up_info;
+                        chosen_merge = 2;
+                    }
+                }
+
+                *map.get_mut(ctb_x, ctb_y) = best_info;
+
+                // Update SAO CABAC contexts to mirror write_sao's actual coding.
+                if left_avail {
+                    let is_left = chosen_merge == 1 || *map.get(ctb_x - 1, ctb_y) == best_info;
+                    ctxs.models[crate::contexts::ctx::SAO_MERGE_FLAG].update(is_left as u8);
+                    if is_left {
+                        continue;
+                    }
+                }
+                if up_avail {
+                    let is_up = chosen_merge == 2 || *map.get(ctb_x, ctb_y - 1) == best_info;
+                    ctxs.models[crate::contexts::ctx::SAO_MERGE_FLAG].update(is_up as u8);
+                    if is_up {
+                        continue;
+                    }
+                }
+                ctxs.models[crate::contexts::ctx::SAO_TYPE_IDX]
+                    .update((best_info.sao_type_idx[0] != 0) as u8);
+                if self.cat != 0 {
+                    ctxs.models[crate::contexts::ctx::SAO_TYPE_IDX]
+                        .update((best_info.sao_type_idx[1] != 0) as u8);
+                }
+            }
+        }
         map
     }
 
@@ -753,6 +1115,14 @@ fn encode_inner(
         None
     };
 
+    let transform_skip_active = match stillsearch::env::transform_skip_mode() {
+        stillsearch::env::TransformSkipMode::On => true,
+        stillsearch::env::TransformSkipMode::Off => false,
+        stillsearch::env::TransformSkipMode::Auto => {
+            detect_screen_content_for_ts(src, width, height, bd)
+        }
+    };
+
     let mut state = Encoder {
         display_width: width,
         display_height: height,
@@ -767,6 +1137,7 @@ fn encode_inner(
         ct_depth_stride,
         deblock,
         sign_data_hiding: crate::sdh_active(config),
+        transform_skip_active,
         aq: AqState {
             active: aq_active,
             qg_log2,
@@ -831,12 +1202,14 @@ fn encode_inner(
         }
         if state.deblock {
             let phase_start = std::time::Instant::now();
+            let db_off = deblock_offset_div2() as i32 * 2;
+            let c_off = crate::chroma_qp_offset() as i32;
             crate::internal::bpg_hevc_decode::hevc::deblock::apply_deblocking_filter_threads(
                 &mut state.frame,
-                0,
-                0,
-                0,
-                0,
+                db_off,
+                db_off,
+                c_off,
+                c_off,
                 write::parallel_thread_count(),
             );
             state.stats.phase_deblock_us += phase_start.elapsed().as_micros() as u64;
@@ -865,12 +1238,14 @@ fn encode_inner(
         state.stats.phase_write_us += phase_start.elapsed().as_micros() as u64;
         if state.deblock {
             let phase_start = std::time::Instant::now();
+            let db_off = deblock_offset_div2() as i32 * 2;
+            let c_off = crate::chroma_qp_offset() as i32;
             crate::internal::bpg_hevc_decode::hevc::deblock::apply_deblocking_filter_threads(
                 &mut state.frame,
-                0,
-                0,
-                0,
-                0,
+                db_off,
+                db_off,
+                c_off,
+                c_off,
                 write::parallel_thread_count(),
             );
             state.stats.phase_deblock_us += phase_start.elapsed().as_micros() as u64;
@@ -913,7 +1288,7 @@ fn encode_inner(
     nal::write_annexb_nal(
         &mut out,
         nal::NalType::Pps,
-        &params::write_pps(config, tiles, stream_wpp),
+        &params::write_pps_with_ts(config, tiles, stream_wpp, state.transform_skip_active),
     );
     nal::write_annexb_nal(&mut out, nal::NalType::IdrWRadl, &payload);
 

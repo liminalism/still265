@@ -1441,7 +1441,7 @@ fn sao_on_round_trip() {
         (128, 128, 40, ChromaFormat::Yuv420, make_textured_source_420),
         (96, 80, 37, ChromaFormat::Yuv444, make_textured_source_444),
         (67, 53, 40, ChromaFormat::Yuv420, make_textured_source_420),
-        (96, 64, 37, ChromaFormat::Yuv422, make_source_422),
+        (96, 64, 37, ChromaFormat::Yuv422, make_textured_source_422),
     ];
     for &(w, h, qp, chroma, make) in cases {
         let bd = 8u8;

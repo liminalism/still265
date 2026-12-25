@@ -96,13 +96,15 @@ where
                 if luma.cbf {
                     if let Some(id) = luma.coeff {
                         let scan = crate::residual::get_scan_order(2, mode, 0, state.cat);
-                        let _ = crate::residual::estimate_residual_bits(
+                        let _ = crate::residual::estimate_residual_bits_ts(
                             &mut self.workspace.price_cur,
                             self.workspace.coeffs.get(id),
                             2,
                             0,
                             scan,
                             state.sign_data_hiding,
+                            state.transform_skip_active,
+                            luma.transform_skip,
                         );
                     }
                 }

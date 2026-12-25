@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::cabac::CabacEncoder;
 use crate::contexts::{Contexts, ctx};
-use crate::residual::{encode_residual, get_scan_order};
+use crate::residual::{encode_residual_ts, get_scan_order};
 use crate::sao;
 
 use super::Encoder;
@@ -247,22 +247,67 @@ pub(super) fn write_tt(
                     cbf_cr,
                 );
             }
+            let ts_enabled = state.transform_skip_active;
             if let Some(c) = parent_chroma {
                 if c.cb.cbf {
                     let scan = get_scan_order(c.log2_size, c.chroma_mode, 1, cat);
-                    encode_residual(enc, w, ctxs, &c.cb.levels, c.log2_size, 1, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &c.cb.levels,
+                        c.log2_size,
+                        1,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        c.cb.transform_skip,
+                    );
                 }
                 if c.cb1.cbf {
                     let scan = get_scan_order(c.log2_size, c.chroma_mode, 1, cat);
-                    encode_residual(enc, w, ctxs, &c.cb1.levels, c.log2_size, 1, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &c.cb1.levels,
+                        c.log2_size,
+                        1,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        c.cb1.transform_skip,
+                    );
                 }
                 if c.cr.cbf {
                     let scan = get_scan_order(c.log2_size, c.chroma_mode, 2, cat);
-                    encode_residual(enc, w, ctxs, &c.cr.levels, c.log2_size, 2, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &c.cr.levels,
+                        c.log2_size,
+                        2,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        c.cr.transform_skip,
+                    );
                 }
                 if c.cr1.cbf {
                     let scan = get_scan_order(c.log2_size, c.chroma_mode, 2, cat);
-                    encode_residual(enc, w, ctxs, &c.cr1.levels, c.log2_size, 2, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &c.cr1.levels,
+                        c.log2_size,
+                        2,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        c.cr1.transform_skip,
+                    );
                 }
             }
         }
@@ -297,28 +342,84 @@ pub(super) fn write_tt(
                     .store_block_qp(x0, y0, tu, state.aq.current_qpy as i8);
             }
 
+            let ts_enabled = state.transform_skip_active;
             if l.luma.cbf {
                 let scan = get_scan_order(l.log2_size, l.luma_mode, 0, cat);
-                encode_residual(enc, w, ctxs, &l.luma.levels, l.log2_size, 0, scan, sdh);
+                encode_residual_ts(
+                    enc,
+                    w,
+                    ctxs,
+                    &l.luma.levels,
+                    l.log2_size,
+                    0,
+                    scan,
+                    sdh,
+                    ts_enabled,
+                    l.luma.transform_skip,
+                );
             }
             if has_chroma_tb(cat, l.log2_size) {
                 let clog2 = l.chroma_log2;
                 let cmode = chroma_pred_mode(cat, l.chroma_mode);
                 if eff_cbf_cb {
                     let scan = get_scan_order(clog2, cmode, 1, cat);
-                    encode_residual(enc, w, ctxs, &l.cb.levels, clog2, 1, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &l.cb.levels,
+                        clog2,
+                        1,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        l.cb.transform_skip,
+                    );
                 }
                 if eff_cbf_cb1 {
                     let scan = get_scan_order(clog2, cmode, 1, cat);
-                    encode_residual(enc, w, ctxs, &l.cb1.levels, clog2, 1, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &l.cb1.levels,
+                        clog2,
+                        1,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        l.cb1.transform_skip,
+                    );
                 }
                 if eff_cbf_cr {
                     let scan = get_scan_order(clog2, cmode, 2, cat);
-                    encode_residual(enc, w, ctxs, &l.cr.levels, clog2, 2, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &l.cr.levels,
+                        clog2,
+                        2,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        l.cr.transform_skip,
+                    );
                 }
                 if eff_cbf_cr1 {
                     let scan = get_scan_order(clog2, cmode, 2, cat);
-                    encode_residual(enc, w, ctxs, &l.cr1.levels, clog2, 2, scan, sdh);
+                    encode_residual_ts(
+                        enc,
+                        w,
+                        ctxs,
+                        &l.cr1.levels,
+                        clog2,
+                        2,
+                        scan,
+                        sdh,
+                        ts_enabled,
+                        l.cr1.transform_skip,
+                    );
                 }
             }
         }
@@ -996,6 +1097,7 @@ struct WppWorkerSeed<'a> {
     ct_depth_stride: usize,
     deblock: bool,
     sign_data_hiding: bool,
+    transform_skip_active: bool,
     aq: super::aq::AqState,
     cur_qp_y: i32,
     cur_qp_c: i32,
@@ -1032,6 +1134,7 @@ impl<'a> WppWorkerSeed<'a> {
             ct_depth_stride: state.ct_depth_stride,
             deblock: state.deblock,
             sign_data_hiding: state.sign_data_hiding,
+            transform_skip_active: state.transform_skip_active,
             aq: state.aq.clone(),
             cur_qp_y: state.cur_qp_y,
             cur_qp_c: state.cur_qp_c,
@@ -1101,6 +1204,7 @@ impl<'a> WppWorkerSeed<'a> {
             ct_depth_stride: self.ct_depth_stride,
             deblock: self.deblock,
             sign_data_hiding: self.sign_data_hiding,
+            transform_skip_active: self.transform_skip_active,
             aq: self.aq.clone(),
             cur_qp_y: self.cur_qp_y,
             cur_qp_c: self.cur_qp_c,

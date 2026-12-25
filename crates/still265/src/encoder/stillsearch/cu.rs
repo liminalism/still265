@@ -42,8 +42,14 @@ where
 
     #[inline]
     fn force_cu_split(&self, state: &Encoder<'_>, log2_cb_size: u8) -> bool {
-        super::env::cu_force_split_log2(state.effort_template.cu.force_split_log2)
-            .is_some_and(|v| v == log2_cb_size)
+        let default_force_split = if state.effort_template.cu.force_split_log2.is_none()
+            && super::env::fast_force_split64_enabled()
+        {
+            Some(6)
+        } else {
+            state.effort_template.cu.force_split_log2
+        };
+        super::env::cu_force_split_log2(default_force_split).is_some_and(|v| v == log2_cb_size)
     }
 
     /// Update the `split_cu_flag` context in the evolving trial context for

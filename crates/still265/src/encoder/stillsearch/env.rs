@@ -24,6 +24,16 @@ pub(super) const LUMA_CHEAP: &str = "BPG_STILLSEARCH_LUMA_CHEAP";
 /// distortion; values above 1.0 save bits. Defaults to 1.0.
 pub(super) const LAMBDA_SCALE: &str = "BPG_STILLSEARCH_LAMBDA_SCALE";
 
+/// Chroma distortion weight `w_C` in `J = D_Y + w_C*(D_Cb + D_Cr) + lambda_Y*R`
+/// (`BPG_CHROMA_WEIGHT`, default `1.0`). Accepts `qp` (`lambda_Y / lambda_C`),
+/// `qp_cap2` (`min(2.0, lambda_Y / lambda_C)`), or a positive float (e.g. `2.0`,
+/// `3.0`) for subsampled formats (4:2:0 / 4:2:2).
+pub(in crate::encoder) const CHROMA_WEIGHT: &str = "BPG_CHROMA_WEIGHT";
+
+/// Enable rate-distortion-aware SAO search with explicit merge-left/merge-up
+/// competition (`BPG_SAO_RD=1`). Default off during A/B screening.
+pub(in crate::encoder) const SAO_RD: &str = "BPG_SAO_RD";
+
 /// Experimental SSIM-RD-style candidate cost. This is deliberately separate
 /// from AQ: it only changes mode/TU/CBF ranking by adding a source-normalized
 /// residual-energy term to the normal SSE+rate cost. Off by default.
@@ -887,6 +897,164 @@ pub(super) fn ssim_rd_enabled() -> bool {
                 !(v == "0" || v == "off" || v == "none" || v.is_empty())
             })
             .unwrap_or(false)
+    })
+}
+
+#[derive(Clone, Copy)]
+enum ChromaWeightMode {
+    Fixed(f64),
+    QpDerived { cap: f64 },
+}
+
+/// Consistent chroma distortion weight `w_C` for `J = D_Y + w_C*(D_Cb+D_Cr) + lambda_Y*R`.
+/// Defaults to `1.6` for subsampled formats (4:2:0/4:2:2) and `1.0` for 4:4:4;
+/// overridable via `BPG_CHROMA_WEIGHT` (`1.0`, `qp`, `qp_cap2`, `qp_cap3`, or float).
+#[inline]
+pub(in crate::encoder) fn chroma_dist_weight(cat: u8, qp_y: i32, qp_c: i32) -> f64 {
+    static MODE: OnceLock<ChromaWeightMode> = OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        let Ok(raw) = std::env::var(CHROMA_WEIGHT) else {
+            return ChromaWeightMode::Fixed(1.6);
+        };
+        let s = raw.trim().to_ascii_lowercase();
+        match s.as_str() {
+            "" => ChromaWeightMode::Fixed(1.6),
+            "1" | "1.0" | "off" => ChromaWeightMode::Fixed(1.0),
+            "qp" => ChromaWeightMode::QpDerived { cap: f64::INFINITY },
+            "qp_cap2" => ChromaWeightMode::QpDerived { cap: 2.0 },
+            "qp_cap3" => ChromaWeightMode::QpDerived { cap: 3.0 },
+            _ => s
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(ChromaWeightMode::Fixed)
+                .unwrap_or(ChromaWeightMode::Fixed(1.6)),
+        }
+    });
+    match mode {
+        ChromaWeightMode::Fixed(w) => {
+            if cat == 3 {
+                1.0
+            } else {
+                w
+            }
+        }
+        ChromaWeightMode::QpDerived { cap } => {
+            if qp_c >= qp_y {
+                1.0
+            } else {
+                let ratio = 2.0f64.powf((qp_y - qp_c) as f64 / 3.0);
+                ratio.min(cap)
+            }
+        }
+    }
+}
+
+/// True when RD-aware SAO with explicit merge-left/merge-up competition is enabled.
+/// Default ON; set `BPG_SAO_RD=0` to restore legacy SSE-only SAO.
+#[inline]
+pub(in crate::encoder) fn sao_rd_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var(SAO_RD)
+            .ok()
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            })
+            .unwrap_or(true)
+    })
+}
+
+/// Mode for 4x4 HEVC transform skip (`BPG_TRANSFORM_SKIP=auto|1|0`, default `auto`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::encoder) enum TransformSkipMode {
+    Auto,
+    On,
+    Off,
+}
+
+#[inline]
+pub(in crate::encoder) fn transform_skip_mode() -> TransformSkipMode {
+    static MODE: OnceLock<TransformSkipMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let Ok(raw) = std::env::var("BPG_TRANSFORM_SKIP") else {
+            return TransformSkipMode::Auto;
+        };
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "on" => TransformSkipMode::On,
+            "0" | "false" | "off" => TransformSkipMode::Off,
+            _ => TransformSkipMode::Auto,
+        }
+    })
+}
+
+/// Enable RD-aware sign data hiding (`BPG_RD_SDH=1`, default ON; `0` disables).
+#[inline]
+pub(super) fn rd_sdh_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("BPG_RD_SDH")
+            .ok()
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            })
+            .unwrap_or(true)
+    })
+}
+
+/// Use static-context residual pricing instead of Skip for `ResidualPriceLevel::Approx`
+/// (`BPG_FAST_STATIC_PRICE`, default ON; `0` restores Skip).
+#[inline]
+pub(super) fn fast_static_price_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("BPG_FAST_STATIC_PRICE")
+            .ok()
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            })
+            .unwrap_or(true)
+    })
+}
+
+/// Force-split 64x64 CUs on `Effort::Fast` (`BPG_FAST_FORCE_SPLIT64`, default ON; `0` disables).
+#[inline]
+pub(super) fn fast_force_split64_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("BPG_FAST_FORCE_SPLIT64")
+            .ok()
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            })
+            .unwrap_or(true)
+    })
+}
+
+/// PPS deblocking `beta_offset_div2` / `tc_offset_div2` (`BPG_DEBLOCK_OFFSET`, default `-1`).
+/// Mildly reduced deblocking preserves fine still-image detail and improves SSIM2/PSNR
+/// across photos and graphics while keeping block boundaries clean at high QP.
+#[inline]
+pub(crate) fn deblock_offset_div2() -> i8 {
+    static OFF: OnceLock<i8> = OnceLock::new();
+    *OFF.get_or_init(|| {
+        std::env::var("BPG_DEBLOCK_OFFSET")
+            .ok()
+            .and_then(|v| v.trim().parse::<i8>().ok())
+            .map(|v| v.clamp(-6, 6))
+            .unwrap_or(-1)
     })
 }
 

@@ -23,7 +23,7 @@ use crate::contexts::ctx;
 use crate::encoder::Encoder;
 use crate::encoder::types::{CHROMA_DM_IDX, chroma_pred_mode, chroma_tb_geom, has_chroma_tb};
 use crate::primitives::{sa8d_u8, sa8d_u16, satd_u8, satd_u16};
-use crate::residual::{estimate_residual_bits, get_scan_order};
+use crate::residual::{estimate_residual_bits_ts, get_scan_order};
 
 use super::depth::StillSearchDepth;
 use super::eval::ResidualPricingMode;
@@ -421,13 +421,15 @@ where
                 !levels.is_empty(),
                 "committed coded block must retain levels"
             );
-            let _ = estimate_residual_bits(
+            let _ = estimate_residual_bits_ts(
                 ctxs,
                 levels,
                 log2_size,
                 c_idx,
                 scan,
                 state.sign_data_hiding,
+                state.transform_skip_active,
+                block.transform_skip,
             );
         }
     }
