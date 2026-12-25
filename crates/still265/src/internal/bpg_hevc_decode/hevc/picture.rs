@@ -56,6 +56,15 @@ pub struct DecodedFrame {
 }
 
 impl DecodedFrame {
+    /// Release decode-only loop-filter scratch maps (`deblock_flags`, `qp_map`)
+    /// before allocating interleaved RGB output buffers in container decoders
+    /// that do not return `DecodedFrame` directly to callers.
+    pub(crate) fn release_filter_scratch(&mut self) {
+        self.deblock_flags = Vec::new();
+        self.deblock_stride = 0;
+        self.qp_map = Vec::new();
+    }
+
     /// Create a new frame buffer
     ///
     /// # Panics
@@ -252,84 +261,158 @@ impl DecodedFrame {
         }
     }
 
-    /// Convert a single YCbCr pixel to RGB.
-    /// y_val, cb_val, cr_val are 8-bit values (0-255).
-    /// Selects coefficient matrix based on `matrix_coeffs` field.
-    ///
-    /// Both full-range and limited-range use integer fixed-point arithmetic.
-    /// Full-range: ×256, limited-range: ×2048 with combined Y/C scale factors.
-    #[inline(always)]
-    fn ycbcr_to_rgb(&self, y_val: i32, cb_val: i32, cr_val: i32) -> (u8, u8, u8) {
-        color_convert::pixel_to_rgb(
-            y_val,
-            cb_val,
-            cr_val,
-            self.bit_depth,
-            self.full_range,
-            self.matrix_coeffs,
-        )
-    }
-
-    /// Lanczos-upsample subsampled chroma (4:2:0/4:2:2) to full luma resolution,
-    /// returning 8-bit `(cb, cr)` planes of `width * height` samples. Returns
-    /// `None` for 4:4:4 and monochrome (no upsampling needed). `shift` is
-    /// `bit_depth - 8` so the result is always 8-bit. Shared by RGB output
-    /// (`write_pixels`) and YCbCr output (`to_ycbcr444_8bit`) so both use the
-    /// same bit-exact kernels.
-    fn upsampled_full_chroma(&self, shift: u8) -> Option<(Vec<u16>, Vec<u16>)> {
-        let w = self.width as usize;
-        let h = self.height as usize;
+    /// Fill one cropped output row of upsampled `(cb_row, cr_row)` using tiny
+    /// caller-owned scratch buffers (`vtmp_cb`, `vtmp_cr` of length `w2`) instead
+    /// of materializing full-resolution chroma planes.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_chroma_row(
+        &self,
+        y: usize,
+        x_start: usize,
+        cw: usize,
+        sample_shift: u32,
+        max_sample: i32,
+        neutral: i32,
+        vtmp_cb: &mut [i32],
+        vtmp_cr: &mut [i32],
+        cb_row: &mut [i32],
+        cr_row: &mut [i32],
+    ) {
         match self.chroma_format {
+            0 => {
+                cb_row[..cw].fill(neutral);
+                cr_row[..cw].fill(neutral);
+            }
             1 => {
                 let c_stride = self.c_stride();
-                let w2 = (self.width as usize + 1) / 2;
-                let h2 = (self.height as usize + 1) / 2;
-                Some((
-                    color_convert::upsample_chroma_420(
-                        &self.cb_plane,
-                        w2,
-                        h2,
-                        c_stride,
-                        w,
-                        h,
-                        shift as u32,
-                    ),
-                    color_convert::upsample_chroma_420(
-                        &self.cr_plane,
-                        w2,
-                        h2,
-                        c_stride,
-                        w,
-                        h,
-                        shift as u32,
-                    ),
-                ))
+                let w2 = (self.width as usize).div_ceil(2);
+                let h2 = (self.height as usize).div_ceil(2);
+                color_convert::lanczos_420_vertical_row(
+                    &self.cb_plane,
+                    w2,
+                    h2,
+                    c_stride,
+                    y,
+                    sample_shift,
+                    vtmp_cb,
+                );
+                color_convert::lanczos_420_vertical_row(
+                    &self.cr_plane,
+                    w2,
+                    h2,
+                    c_stride,
+                    y,
+                    sample_shift,
+                    vtmp_cr,
+                );
+                color_convert::lanczos_horizontal_row_i32::<2048, 12>(
+                    &vtmp_cb[..w2],
+                    x_start,
+                    cw,
+                    max_sample,
+                    neutral,
+                    cb_row,
+                );
+                color_convert::lanczos_horizontal_row_i32::<2048, 12>(
+                    &vtmp_cr[..w2],
+                    x_start,
+                    cw,
+                    max_sample,
+                    neutral,
+                    cr_row,
+                );
             }
             2 => {
                 let c_stride = self.c_stride();
-                let w2 = (self.width as usize + 1) / 2;
-                Some((
-                    color_convert::upsample_chroma_422(
-                        &self.cb_plane,
-                        w2,
-                        h,
-                        c_stride,
-                        w,
-                        h,
-                        shift as u32,
-                    ),
-                    color_convert::upsample_chroma_422(
-                        &self.cr_plane,
-                        w2,
-                        h,
-                        c_stride,
-                        w,
-                        h,
-                        shift as u32,
-                    ),
-                ))
+                let w2 = (self.width as usize).div_ceil(2);
+                let h = self.height as usize;
+                let sy = y.min(h.saturating_sub(1));
+                let srow = sy * c_stride;
+                if w2 > 0 && srow + w2 <= self.cb_plane.len() && srow + w2 <= self.cr_plane.len() {
+                    if sample_shift == 0 {
+                        for (dst, &s) in vtmp_cb[..w2]
+                            .iter_mut()
+                            .zip(&self.cb_plane[srow..srow + w2])
+                        {
+                            *dst = s as i32;
+                        }
+                        for (dst, &s) in vtmp_cr[..w2]
+                            .iter_mut()
+                            .zip(&self.cr_plane[srow..srow + w2])
+                        {
+                            *dst = s as i32;
+                        }
+                    } else {
+                        for (dst, &s) in vtmp_cb[..w2]
+                            .iter_mut()
+                            .zip(&self.cb_plane[srow..srow + w2])
+                        {
+                            *dst = (s >> sample_shift) as i32;
+                        }
+                        for (dst, &s) in vtmp_cr[..w2]
+                            .iter_mut()
+                            .zip(&self.cr_plane[srow..srow + w2])
+                        {
+                            *dst = (s >> sample_shift) as i32;
+                        }
+                    }
+                    color_convert::lanczos_horizontal_row_i32::<32, 6>(
+                        &vtmp_cb[..w2],
+                        x_start,
+                        cw,
+                        max_sample,
+                        neutral,
+                        cb_row,
+                    );
+                    color_convert::lanczos_horizontal_row_i32::<32, 6>(
+                        &vtmp_cr[..w2],
+                        x_start,
+                        cw,
+                        max_sample,
+                        neutral,
+                        cr_row,
+                    );
+                } else {
+                    cb_row[..cw].fill(neutral);
+                    cr_row[..cw].fill(neutral);
+                }
             }
-            _ => None,
+            3 => {
+                let w = self.width as usize;
+                let base = y * w + x_start;
+                if base + cw <= self.cb_plane.len() && base + cw <= self.cr_plane.len() {
+                    if sample_shift == 0 {
+                        for (dst, &s) in
+                            cb_row[..cw].iter_mut().zip(&self.cb_plane[base..base + cw])
+                        {
+                            *dst = s as i32;
+                        }
+                        for (dst, &s) in
+                            cr_row[..cw].iter_mut().zip(&self.cr_plane[base..base + cw])
+                        {
+                            *dst = s as i32;
+                        }
+                    } else {
+                        for (dst, &s) in
+                            cb_row[..cw].iter_mut().zip(&self.cb_plane[base..base + cw])
+                        {
+                            *dst = (s >> sample_shift) as i32;
+                        }
+                        for (dst, &s) in
+                            cr_row[..cw].iter_mut().zip(&self.cr_plane[base..base + cw])
+                        {
+                            *dst = (s >> sample_shift) as i32;
+                        }
+                    }
+                } else {
+                    cb_row[..cw].fill(neutral);
+                    cr_row[..cw].fill(neutral);
+                }
+            }
+            _ => {
+                cb_row[..cw].fill(neutral);
+                cr_row[..cw].fill(neutral);
+            }
         }
     }
 
@@ -344,28 +427,43 @@ impl DecodedFrame {
         let w = self.width as usize;
         let cw = self.cropped_width() as usize;
         let ch = self.cropped_height() as usize;
-        let full = self.upsampled_full_chroma(shift);
         let mut out = vec![0u8; cw * ch * 3];
-        let y_start = self.crop_top;
-        let x_start = self.crop_left;
-        let x_end = self.width - self.crop_right;
-        color_convert::for_each_row(&mut out, cw * 3, |row, out_row| {
-            let y = y_start + row as u32;
-            let mut off = 0usize;
-            for x in x_start..x_end {
-                let idx = y as usize * w + x as usize;
-                let y_val = (self.y_plane[idx] >> shift).min(255) as u8;
-                let (cb, cr) = match &full {
-                    Some((cb, cr)) => (cb[idx].min(255) as u8, cr[idx].min(255) as u8),
-                    None => {
-                        let (cb, cr) = self.get_chroma(x, y, shift);
-                        (cb.clamp(0, 255) as u8, cr.clamp(0, 255) as u8)
-                    }
-                };
-                out_row[off] = y_val;
-                out_row[off + 1] = cb;
-                out_row[off + 2] = cr;
-                off += 3;
+        let y_start = self.crop_top as usize;
+        let x_start = self.crop_left as usize;
+        let w2 = if matches!(self.chroma_format, 1 | 2) {
+            w.div_ceil(2)
+        } else {
+            0
+        };
+        color_convert::for_each_row_band(&mut out, cw * 3, |start_row, band| {
+            let mut vtmp_cb = vec![0i32; w2];
+            let mut vtmp_cr = vec![0i32; w2];
+            let mut cb_row = vec![128i32; cw];
+            let mut cr_row = vec![128i32; cw];
+            for (local_row, out_row) in band.chunks_mut(cw * 3).enumerate() {
+                let y = y_start + start_row + local_row;
+                if self.chroma_format != 0 {
+                    self.fill_chroma_row(
+                        y,
+                        x_start,
+                        cw,
+                        shift as u32,
+                        255,
+                        128,
+                        &mut vtmp_cb,
+                        &mut vtmp_cr,
+                        &mut cb_row,
+                        &mut cr_row,
+                    );
+                }
+                let y_slice = &self.y_plane[y * w + x_start..y * w + x_start + cw];
+                let mut off = 0usize;
+                for col in 0..cw {
+                    out_row[off] = (y_slice[col] >> shift).min(255) as u8;
+                    out_row[off + 1] = cb_row[col].clamp(0, 255) as u8;
+                    out_row[off + 2] = cr_row[col].clamp(0, 255) as u8;
+                    off += 3;
+                }
             }
         });
         out
@@ -399,14 +497,13 @@ impl DecodedFrame {
         let w = self.width as usize;
         let cw = self.cropped_width() as usize;
         let ch = self.cropped_height() as usize;
-        let bd = self.bit_depth;
-        let fr = self.full_range;
+        let scale = color_convert::ComponentScale::new(self.bit_depth, self.full_range);
         let mut out = vec![0u8; cw * ch];
         let mut off = 0usize;
         for y in self.crop_top..(self.height - self.crop_bottom) {
             for x in self.crop_left..(self.width - self.crop_right) {
                 let idx = y as usize * w + x as usize;
-                out[off] = color_convert::luma_to_jfif_8bit(self.y_plane[idx] as i32, bd, fr);
+                out[off] = scale.scale(self.y_plane[idx] as i32);
                 off += 1;
             }
         }
@@ -425,39 +522,85 @@ impl DecodedFrame {
         let w = self.width as usize;
         let cw = self.cropped_width() as usize;
         let ch = self.cropped_height() as usize;
-        let full = self.upsampled_full_chroma(shift);
         let mc = self.matrix_coeffs;
         let fr = self.full_range;
-        let y_start = self.crop_top;
-        let x_start = self.crop_left;
-        let x_end = self.width - self.crop_right;
+        let y_start = self.crop_top as usize;
+        let x_start = self.crop_left as usize;
+        let w2 = if matches!(self.chroma_format, 1 | 2) {
+            w.div_ceil(2)
+        } else {
+            0
+        };
         let mut out = vec![0u8; cw * ch * 3];
-        color_convert::for_each_row(&mut out, cw * 3, |row, out_row| {
-            let y = y_start + row as u32;
-            let mut off = 0usize;
-            for x in x_start..x_end {
-                let idx = y as usize * w + x as usize;
-                let y8 = (self.y_plane[idx] >> shift).min(255) as i32;
-                let (cb8, cr8) = match &full {
-                    Some((cb, cr)) => (cb[idx].min(255) as i32, cr[idx].min(255) as i32),
-                    None => self.get_chroma(x, y, shift),
-                };
-                let (yy, cb, cr) = color_convert::transcode_to_jfif_ycbcr(y8, cb8, cr8, fr, mc);
-                out_row[off] = yy;
-                out_row[off + 1] = cb;
-                out_row[off + 2] = cr;
-                off += 3;
+        color_convert::for_each_row_band(&mut out, cw * 3, |start_row, band| {
+            let mut vtmp_cb = vec![0i32; w2];
+            let mut vtmp_cr = vec![0i32; w2];
+            let mut cb_row = vec![128i32; cw];
+            let mut cr_row = vec![128i32; cw];
+            for (local_row, out_row) in band.chunks_mut(cw * 3).enumerate() {
+                let y = y_start + start_row + local_row;
+                if self.chroma_format != 0 {
+                    self.fill_chroma_row(
+                        y,
+                        x_start,
+                        cw,
+                        shift as u32,
+                        255,
+                        128,
+                        &mut vtmp_cb,
+                        &mut vtmp_cr,
+                        &mut cb_row,
+                        &mut cr_row,
+                    );
+                }
+                let y_slice = &self.y_plane[y * w + x_start..y * w + x_start + cw];
+                let mut off = 0usize;
+                for col in 0..cw {
+                    let y8 = (y_slice[col] >> shift).min(255) as i32;
+                    let (yy, cb, cr) = color_convert::transcode_to_jfif_ycbcr(
+                        y8,
+                        cb_row[col],
+                        cr_row[col],
+                        fr,
+                        mc,
+                    );
+                    out_row[off] = yy;
+                    out_row[off + 1] = cb;
+                    out_row[off + 2] = cr;
+                    off += 3;
+                }
             }
         });
         out
     }
 
+    /// Resolve a slice of `alpha_plane` corresponding to cropped row `row`
+    /// (frame row `y`), handling both cropped-size (`cw * ch`) and full-size
+    /// (`width * height`) alpha planes safely.
+    #[inline]
+    fn alpha_row_slice(&self, row: usize, y: usize, x_start: usize, cw: usize) -> Option<&[u16]> {
+        let a = self.alpha_plane.as_deref()?;
+        let ch = self.cropped_height() as usize;
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if a.len() == cw * ch {
+            let start = row * cw;
+            a.get(start..start + cw)
+        } else if a.len() == w * h {
+            let start = y * w + x_start;
+            a.get(start..start + cw)
+        } else {
+            let start = row * cw;
+            a.get(start..(start + cw).min(a.len()))
+        }
+    }
+
     /// Render the cropped picture into `out` as interleaved 8-bit pixels of
     /// `stride` bytes each; `r_pos`/`g_pos`/`b_pos` (and optional `a_pos`) give the
     /// byte offset of each channel within a pixel. For subsampled 4:2:0/4:2:2
-    /// formats, chroma is Lanczos-upsampled to luma resolution (bit-exact with
-    /// bpgdec) on the fly; the stored YCbCr planes are never mutated, so native
-    /// chroma stays available for non-RGB consumers.
+    /// formats, chroma is Lanczos-upsampled to luma resolution on the fly in
+    /// streaming per-band row scratch buffers (zero full-frame chroma clone,
+    /// bit-exact with `bpgdec`).
     fn write_pixels(
         &self,
         out: &mut [u8],
@@ -468,46 +611,131 @@ impl DecodedFrame {
         a_pos: Option<usize>,
     ) {
         let shift = self.bit_depth - 8;
-        let y_start = self.crop_top;
-        let x_start = self.crop_left;
-        let x_end = self.width - self.crop_right;
+        let y_start = self.crop_top as usize;
+        let x_start = self.crop_left as usize;
+        let cw = self.cropped_width() as usize;
+        let ch = self.cropped_height() as usize;
         let w = self.width as usize;
+        if cw == 0 || ch == 0 {
+            return;
+        }
+        let w2 = if matches!(self.chroma_format, 1 | 2) {
+            w.div_ceil(2)
+        } else {
+            0
+        };
 
-        // Subsampled chroma: upsample to full resolution once, separate from the
-        // native planes (preserving unmodified YCbCr for other consumers).
-        let full = self.upsampled_full_chroma(shift);
-        let cw = (x_end - x_start) as usize;
+        // RGB (matrix_coeffs == 0) and YCgCo (matrix_coeffs == 8) operate on
+        // native `bit_depth` samples (avoiding double-shifting 10/12-bit input).
+        // YCbCr matrices downshift to 8-bit to stay bit-exact with `bpgdec`.
+        let native_depth_matrix = matches!(self.matrix_coeffs, 0 | 8);
+        let sample_shift: u32 = if native_depth_matrix { 0 } else { shift as u32 };
+        let max_sample: i32 = if native_depth_matrix {
+            (1i32 << self.bit_depth) - 1
+        } else {
+            255
+        };
+        let neutral: i32 = if native_depth_matrix {
+            1i32 << (self.bit_depth - 1)
+        } else {
+            128
+        };
 
-        // YCbCr→RGB is a cross-channel per-pixel conversion; the win comes from
-        // spreading whole output rows across cores (see `for_each_row`), which is
-        // bit-identical to the sequential pass.
-        color_convert::for_each_row(out, cw * stride, |row, out_row| {
-            let y = y_start + row as u32;
-            let mut off = 0usize;
-            for (col, x) in (x_start..x_end).enumerate() {
-                let idx = y as usize * w + x as usize;
-                let y_val = (self.y_plane[idx] >> shift) as i32;
-                let (cb_val, cr_val) = match &full {
-                    Some((cb, cr)) => (cb[idx] as i32, cr[idx] as i32),
-                    None => self.get_chroma(x, y, shift),
-                };
-                let (r, g, b) = self.ycbcr_to_rgb(y_val, cb_val, cr_val);
-                out_row[off + r_pos] = r;
-                out_row[off + g_pos] = g;
-                out_row[off + b_pos] = b;
-                if let Some(ap) = a_pos {
-                    let pixel_idx = row * cw + col;
-                    let alpha = match self.alpha_plane {
-                        Some(ref a) if pixel_idx < a.len() => {
-                            (a[pixel_idx] >> shift).min(255) as u8
-                        }
-                        _ => 255,
+        let ycbcr_coeffs = color_convert::YcbcrCoeffs::new(self.full_range, self.matrix_coeffs);
+        let comp_scale = color_convert::ComponentScale::new(self.bit_depth, self.full_range);
+        let row_bytes = cw * stride;
+
+        color_convert::for_each_row_band(
+            &mut out[..ch * row_bytes],
+            row_bytes,
+            |start_row, band| {
+                let mut vtmp_cb = vec![0i32; w2];
+                let mut vtmp_cr = vec![0i32; w2];
+                let mut cb_row = vec![neutral; cw];
+                let mut cr_row = vec![neutral; cw];
+
+                for (local_row, out_row) in band.chunks_mut(row_bytes).enumerate() {
+                    let row = start_row + local_row;
+                    let y = y_start + row;
+                    if self.chroma_format != 0 {
+                        self.fill_chroma_row(
+                            y,
+                            x_start,
+                            cw,
+                            sample_shift,
+                            max_sample,
+                            neutral,
+                            &mut vtmp_cb,
+                            &mut vtmp_cr,
+                            &mut cb_row,
+                            &mut cr_row,
+                        );
+                    }
+
+                    let y_slice = &self.y_plane[y * w + x_start..y * w + x_start + cw];
+                    let alpha_row = if a_pos.is_some() {
+                        self.alpha_row_slice(row, y, x_start, cw)
+                    } else {
+                        None
                     };
-                    out_row[off + ap] = alpha;
+
+                    match self.matrix_coeffs {
+                        0 => {
+                            // RGB stored in G/B/R planes at native bit_depth.
+                            let mut off = 0usize;
+                            for col in 0..cw {
+                                out_row[off + r_pos] = comp_scale.scale(cr_row[col]);
+                                out_row[off + g_pos] = comp_scale.scale(y_slice[col] as i32);
+                                out_row[off + b_pos] = comp_scale.scale(cb_row[col]);
+                                if let Some(ap) = a_pos {
+                                    out_row[off + ap] = alpha_row
+                                        .and_then(|arow| arow.get(col))
+                                        .map(|&a| (a >> shift).min(255) as u8)
+                                        .unwrap_or(255);
+                                }
+                                off += stride;
+                            }
+                        }
+                        8 => {
+                            // YCgCo at native bit_depth.
+                            let center = 1i32 << (self.bit_depth - 1);
+                            let mut off = 0usize;
+                            for col in 0..cw {
+                                let y_val = y_slice[col] as i32;
+                                let cg = cb_row[col] - center;
+                                let co = cr_row[col] - center;
+                                out_row[off + r_pos] = comp_scale.scale(y_val - cg + co);
+                                out_row[off + g_pos] = comp_scale.scale(y_val + cg);
+                                out_row[off + b_pos] = comp_scale.scale(y_val - cg - co);
+                                if let Some(ap) = a_pos {
+                                    out_row[off + ap] = alpha_row
+                                        .and_then(|arow| arow.get(col))
+                                        .map(|&a| (a >> shift).min(255) as u8)
+                                        .unwrap_or(255);
+                                }
+                                off += stride;
+                            }
+                        }
+                        _ => {
+                            color_convert::ycbcr_row_to_pixels(
+                                &ycbcr_coeffs,
+                                y_slice,
+                                shift,
+                                &cb_row,
+                                &cr_row,
+                                out_row,
+                                stride,
+                                r_pos,
+                                g_pos,
+                                b_pos,
+                                a_pos,
+                                alpha_row,
+                            );
+                        }
+                    }
                 }
-                off += stride;
-            }
-        });
+            },
+        );
     }
 
     /// Convert YCbCr to RGB with conformance window cropping.
@@ -582,64 +810,6 @@ impl DecodedFrame {
         let mut rgba = vec![0u8; total * 4];
         self.write_pixels(&mut rgba, 4, 0, 1, 2, Some(3));
         rgba
-    }
-
-    /// Get chroma values for a pixel position
-    fn get_chroma(&self, x: u32, y: u32, shift: u8) -> (i32, i32) {
-        match self.chroma_format {
-            0 => (128, 128), // Monochrome - neutral chroma
-            1 => {
-                // 4:2:0 - both dimensions halved
-                let cx = x / 2;
-                let cy = y / 2;
-                let c_stride = self.c_stride();
-                let c_idx = (cy as usize) * c_stride + (cx as usize);
-                let cb = if c_idx < self.cb_plane.len() {
-                    (self.cb_plane[c_idx] >> shift) as i32
-                } else {
-                    128
-                };
-                let cr = if c_idx < self.cr_plane.len() {
-                    (self.cr_plane[c_idx] >> shift) as i32
-                } else {
-                    128
-                };
-                (cb, cr)
-            }
-            2 => {
-                // 4:2:2 - horizontal halved
-                let cx = x / 2;
-                let c_stride = self.c_stride();
-                let c_idx = (y as usize) * c_stride + (cx as usize);
-                let cb = if c_idx < self.cb_plane.len() {
-                    (self.cb_plane[c_idx] >> shift) as i32
-                } else {
-                    128
-                };
-                let cr = if c_idx < self.cr_plane.len() {
-                    (self.cr_plane[c_idx] >> shift) as i32
-                } else {
-                    128
-                };
-                (cb, cr)
-            }
-            3 => {
-                // 4:4:4 - full resolution
-                let c_idx = (y * self.width + x) as usize;
-                let cb = if c_idx < self.cb_plane.len() {
-                    (self.cb_plane[c_idx] >> shift) as i32
-                } else {
-                    128
-                };
-                let cr = if c_idx < self.cr_plane.len() {
-                    (self.cr_plane[c_idx] >> shift) as i32
-                } else {
-                    128
-                };
-                (cb, cr)
-            }
-            _ => (128, 128),
-        }
     }
 
     /// Set a luma sample
@@ -754,263 +924,403 @@ impl DecodedFrame {
         }
     }
 
-    /// Rotate the frame 90° clockwise, returning a new frame
+    /// Determine the `(width, height)` of `alpha_plane` safely: HEIC auxiliary
+    /// alpha is stored at cropped dimensions (`cw * ch`), while synthetic or
+    /// uncropped callers may store full-frame dimensions (`width * height`).
+    fn alpha_dims(&self, alpha: &[u16]) -> Option<(u32, u32)> {
+        let cw = self.cropped_width();
+        let ch = self.cropped_height();
+        let cropped = (cw as usize).saturating_mul(ch as usize);
+        let full = (self.width as usize).saturating_mul(self.height as usize);
+        if alpha.len() == cropped && cropped > 0 {
+            Some((cw, ch))
+        } else if alpha.len() == full && full > 0 {
+            Some((self.width, self.height))
+        } else {
+            None
+        }
+    }
+
+    /// Rotate a plane 90° clockwise: `dst(dx, dy) = src(dy, oh - 1 - dx)`.
+    fn rotate_plane_90_cw(src: &[u16], ow: u32, oh: u32) -> Vec<u16> {
+        let nw = oh as usize;
+        let nh = ow as usize;
+        let ow_u = ow as usize;
+        let oh_u = oh as usize;
+        let mut dst = vec![0u16; nw * nh];
+        for dy in 0..nh {
+            let drow = dy * nw;
+            for dx in 0..nw {
+                dst[drow + dx] = src[(oh_u - 1 - dx) * ow_u + dy];
+            }
+        }
+        dst
+    }
+
+    /// Rotate a plane 270° clockwise: `dst(dx, dy) = src(ow - 1 - dy, dx)`.
+    fn rotate_plane_270_cw(src: &[u16], ow: u32, oh: u32) -> Vec<u16> {
+        let nw = oh as usize;
+        let nh = ow as usize;
+        let ow_u = ow as usize;
+        let mut dst = vec![0u16; nw * nh];
+        for dy in 0..nh {
+            let drow = dy * nw;
+            let sx = ow_u - 1 - dy;
+            for dx in 0..nw {
+                dst[drow + dx] = src[dx * ow_u + sx];
+            }
+        }
+        dst
+    }
+
+    /// Rotate the frame 90° clockwise, returning a new frame.
+    ///
+    /// For 4:2:2 frames, chroma is upsampled to 4:4:4 at native bit depth before
+    /// transposing (returning `chroma_format = 3`) so the rotated chroma is not
+    /// mislabeled as 4:2:2 when its subsampling axis flips to vertical (4:4:0).
     pub fn rotate_90_cw(&self) -> Self {
         let ow = self.width;
         let oh = self.height;
         let nw = oh;
         let nh = ow;
 
-        // Rotate luma: dst(dx, dy) = src(dy, oh-1-dx)
-        let mut y_plane = vec![0u16; (nw * nh) as usize];
-        for dy in 0..nh {
-            for dx in 0..nw {
-                y_plane[(dy * nw + dx) as usize] = self.y_plane[((oh - 1 - dx) * ow + dy) as usize];
-            }
-        }
+        let y_plane = Self::rotate_plane_90_cw(&self.y_plane, ow, oh);
 
-        // Rotate alpha plane (same transform as luma)
-        let alpha_plane = self.alpha_plane.as_ref().map(|alpha| {
-            let mut rotated = vec![0u16; (nw * nh) as usize];
-            for dy in 0..nh {
-                for dx in 0..nw {
-                    rotated[(dy * nw + dx) as usize] = alpha[((oh - 1 - dx) * ow + dy) as usize];
-                }
-            }
-            rotated
+        let alpha_plane = self.alpha_plane.as_ref().and_then(|alpha| {
+            let (aw, ah) = self.alpha_dims(alpha)?;
+            Some(Self::rotate_plane_90_cw(alpha, aw, ah))
         });
 
-        // Rotate chroma planes
-        let (ocw, och) = self.chroma_dims();
-        if ocw > 0 && och > 0 {
-            let ncw = och;
-            let nch = ocw;
-            let csz = (ncw * nch) as usize;
-            let mut cb_plane = vec![0u16; csz];
-            let mut cr_plane = vec![0u16; csz];
-            for dy in 0..nch {
-                for dx in 0..ncw {
-                    let si = (och - 1 - dx) as usize * ocw as usize + dy as usize;
-                    let di = dy as usize * ncw as usize + dx as usize;
-                    if si < self.cb_plane.len() {
-                        cb_plane[di] = self.cb_plane[si];
-                        cr_plane[di] = self.cr_plane[si];
-                    }
-                }
-            }
-
-            Self {
-                width: nw,
-                height: nh,
-                y_plane,
-                cb_plane,
-                cr_plane,
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_bottom,
-                crop_right: self.crop_top,
-                crop_top: self.crop_left,
-                crop_bottom: self.crop_right,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
+        let (cb_plane, cr_plane, out_chroma_format) = if self.chroma_format == 2 {
+            // 4:2:2 -> upsample horizontally to 4:4:4 at native bit depth, then transpose.
+            let c_stride = self.c_stride();
+            let w2 = (ow as usize).div_ceil(2);
+            let max_val = (1i32 << self.bit_depth) - 1;
+            let cb_full = color_convert::upsample_chroma_422_native(
+                &self.cb_plane,
+                w2,
+                oh as usize,
+                c_stride,
+                ow as usize,
+                oh as usize,
+                max_val,
+            );
+            let cr_full = color_convert::upsample_chroma_422_native(
+                &self.cr_plane,
+                w2,
+                oh as usize,
+                c_stride,
+                ow as usize,
+                oh as usize,
+                max_val,
+            );
+            (
+                Self::rotate_plane_90_cw(&cb_full, ow, oh),
+                Self::rotate_plane_90_cw(&cr_full, ow, oh),
+                3u8,
+            )
         } else {
-            Self {
-                width: nw,
-                height: nh,
-                y_plane,
-                cb_plane: Vec::new(),
-                cr_plane: Vec::new(),
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_bottom,
-                crop_right: self.crop_top,
-                crop_top: self.crop_left,
-                crop_bottom: self.crop_right,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
+            let (ocw, och) = self.chroma_dims();
+            if ocw > 0
+                && och > 0
+                && (ocw as usize * och as usize) <= self.cb_plane.len()
+                && (ocw as usize * och as usize) <= self.cr_plane.len()
+            {
+                (
+                    Self::rotate_plane_90_cw(&self.cb_plane, ocw, och),
+                    Self::rotate_plane_90_cw(&self.cr_plane, ocw, och),
+                    self.chroma_format,
+                )
+            } else {
+                (Vec::new(), Vec::new(), self.chroma_format)
+            }
+        };
+
+        Self {
+            width: nw,
+            height: nh,
+            y_plane,
+            cb_plane,
+            cr_plane,
+            bit_depth: self.bit_depth,
+            chroma_format: out_chroma_format,
+            crop_left: self.crop_bottom,
+            crop_right: self.crop_top,
+            crop_top: self.crop_left,
+            crop_bottom: self.crop_right,
+            deblock_flags: Vec::new(),
+            deblock_stride: 0,
+            qp_map: Vec::new(),
+            alpha_plane,
+            full_range: self.full_range,
+            matrix_coeffs: self.matrix_coeffs,
+        }
+    }
+
+    /// Rotate the frame 180° in place without allocating a second frame.
+    pub fn rotate_180_in_place(&mut self) {
+        let luma_len = (self.width as usize).saturating_mul(self.height as usize);
+        if self.y_plane.len() >= luma_len {
+            self.y_plane[..luma_len].reverse();
+        }
+        let (cw, ch) = self.chroma_dims();
+        let csz = (cw as usize).saturating_mul(ch as usize);
+        if csz > 0 {
+            if self.cb_plane.len() >= csz {
+                self.cb_plane[..csz].reverse();
+            }
+            if self.cr_plane.len() >= csz {
+                self.cr_plane[..csz].reverse();
             }
         }
+        let c_w = self.cropped_width() as usize;
+        let c_h = self.cropped_height() as usize;
+        if let Some(ref mut alpha) = self.alpha_plane
+            && (alpha.len() == c_w * c_h || alpha.len() == luma_len)
+        {
+            alpha.reverse();
+        }
+        core::mem::swap(&mut self.crop_left, &mut self.crop_right);
+        core::mem::swap(&mut self.crop_top, &mut self.crop_bottom);
+        self.deblock_flags.clear();
+        self.deblock_stride = 0;
+        self.qp_map.clear();
     }
 
     /// Rotate the frame 180°, returning a new frame
     pub fn rotate_180(&self) -> Self {
         let w = self.width;
         let h = self.height;
+        let luma_len = (w as usize) * (h as usize);
+        let y_plane: Vec<u16> = self.y_plane[..luma_len].iter().rev().copied().collect();
 
-        // Rotate luma: dst(dx, dy) = src(w-1-dx, h-1-dy)
-        let mut y_plane = vec![0u16; (w * h) as usize];
-        for dy in 0..h {
-            for dx in 0..w {
-                y_plane[(dy * w + dx) as usize] =
-                    self.y_plane[((h - 1 - dy) * w + (w - 1 - dx)) as usize];
-            }
-        }
-
-        // Rotate alpha plane
-        let alpha_plane = self.alpha_plane.as_ref().map(|alpha| {
-            let mut rotated = vec![0u16; (w * h) as usize];
-            for dy in 0..h {
-                for dx in 0..w {
-                    rotated[(dy * w + dx) as usize] =
-                        alpha[((h - 1 - dy) * w + (w - 1 - dx)) as usize];
-                }
-            }
-            rotated
+        let alpha_plane = self.alpha_plane.as_ref().and_then(|alpha| {
+            let (aw, ah) = self.alpha_dims(alpha)?;
+            let alen = (aw as usize) * (ah as usize);
+            Some(alpha[..alen].iter().rev().copied().collect())
         });
 
-        // Rotate chroma planes
         let (cw, ch) = self.chroma_dims();
-        if cw > 0 && ch > 0 {
-            let csz = (cw * ch) as usize;
-            let mut cb_plane = vec![0u16; csz];
-            let mut cr_plane = vec![0u16; csz];
-            for dy in 0..ch {
-                for dx in 0..cw {
-                    let si = (ch - 1 - dy) as usize * cw as usize + (cw - 1 - dx) as usize;
-                    let di = dy as usize * cw as usize + dx as usize;
-                    if si < self.cb_plane.len() {
-                        cb_plane[di] = self.cb_plane[si];
-                        cr_plane[di] = self.cr_plane[si];
-                    }
-                }
-            }
+        let csz = (cw as usize) * (ch as usize);
+        let (cb_plane, cr_plane) =
+            if csz > 0 && csz <= self.cb_plane.len() && csz <= self.cr_plane.len() {
+                (
+                    self.cb_plane[..csz].iter().rev().copied().collect(),
+                    self.cr_plane[..csz].iter().rev().copied().collect(),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
 
-            Self {
-                width: w,
-                height: h,
-                y_plane,
-                cb_plane,
-                cr_plane,
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_right,
-                crop_right: self.crop_left,
-                crop_top: self.crop_bottom,
-                crop_bottom: self.crop_top,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
-        } else {
-            Self {
-                width: w,
-                height: h,
-                y_plane,
-                cb_plane: Vec::new(),
-                cr_plane: Vec::new(),
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_right,
-                crop_right: self.crop_left,
-                crop_top: self.crop_bottom,
-                crop_bottom: self.crop_top,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
+        Self {
+            width: w,
+            height: h,
+            y_plane,
+            cb_plane,
+            cr_plane,
+            bit_depth: self.bit_depth,
+            chroma_format: self.chroma_format,
+            crop_left: self.crop_right,
+            crop_right: self.crop_left,
+            crop_top: self.crop_bottom,
+            crop_bottom: self.crop_top,
+            deblock_flags: Vec::new(),
+            deblock_stride: 0,
+            qp_map: Vec::new(),
+            alpha_plane,
+            full_range: self.full_range,
+            matrix_coeffs: self.matrix_coeffs,
         }
     }
 
-    /// Rotate the frame 270° clockwise (= 90° counter-clockwise), returning a new frame
+    /// Rotate the frame 270° clockwise (= 90° counter-clockwise), returning a new frame.
+    ///
+    /// For 4:2:2 frames, chroma is upsampled to 4:4:4 at native bit depth before
+    /// transposing (returning `chroma_format = 3`) so the rotated chroma is not
+    /// mislabeled as 4:2:2 when its subsampling axis flips to vertical (4:4:0).
     pub fn rotate_270_cw(&self) -> Self {
         let ow = self.width;
         let oh = self.height;
         let nw = oh;
         let nh = ow;
 
-        // Rotate luma: dst(dx, dy) = src(ow-1-dy, dx)
-        let mut y_plane = vec![0u16; (nw * nh) as usize];
-        for dy in 0..nh {
-            for dx in 0..nw {
-                y_plane[(dy * nw + dx) as usize] = self.y_plane[(dx * ow + (ow - 1 - dy)) as usize];
-            }
-        }
+        let y_plane = Self::rotate_plane_270_cw(&self.y_plane, ow, oh);
 
-        // Rotate alpha plane
-        let alpha_plane = self.alpha_plane.as_ref().map(|alpha| {
-            let mut rotated = vec![0u16; (nw * nh) as usize];
-            for dy in 0..nh {
-                for dx in 0..nw {
-                    rotated[(dy * nw + dx) as usize] = alpha[(dx * ow + (ow - 1 - dy)) as usize];
-                }
-            }
-            rotated
+        let alpha_plane = self.alpha_plane.as_ref().and_then(|alpha| {
+            let (aw, ah) = self.alpha_dims(alpha)?;
+            Some(Self::rotate_plane_270_cw(alpha, aw, ah))
         });
 
-        // Rotate chroma planes
-        let (ocw, och) = self.chroma_dims();
-        if ocw > 0 && och > 0 {
-            let ncw = och;
-            let nch = ocw;
-            let csz = (ncw * nch) as usize;
-            let mut cb_plane = vec![0u16; csz];
-            let mut cr_plane = vec![0u16; csz];
-            for dy in 0..nch {
-                for dx in 0..ncw {
-                    let si = dx as usize * ocw as usize + (ocw - 1 - dy) as usize;
-                    let di = dy as usize * ncw as usize + dx as usize;
-                    if si < self.cb_plane.len() {
-                        cb_plane[di] = self.cb_plane[si];
-                        cr_plane[di] = self.cr_plane[si];
-                    }
-                }
-            }
-
-            Self {
-                width: nw,
-                height: nh,
-                y_plane,
-                cb_plane,
-                cr_plane,
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_top,
-                crop_right: self.crop_bottom,
-                crop_top: self.crop_right,
-                crop_bottom: self.crop_left,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
+        let (cb_plane, cr_plane, out_chroma_format) = if self.chroma_format == 2 {
+            // 4:2:2 -> upsample horizontally to 4:4:4 at native bit depth, then transpose.
+            let c_stride = self.c_stride();
+            let w2 = (ow as usize).div_ceil(2);
+            let max_val = (1i32 << self.bit_depth) - 1;
+            let cb_full = color_convert::upsample_chroma_422_native(
+                &self.cb_plane,
+                w2,
+                oh as usize,
+                c_stride,
+                ow as usize,
+                oh as usize,
+                max_val,
+            );
+            let cr_full = color_convert::upsample_chroma_422_native(
+                &self.cr_plane,
+                w2,
+                oh as usize,
+                c_stride,
+                ow as usize,
+                oh as usize,
+                max_val,
+            );
+            (
+                Self::rotate_plane_270_cw(&cb_full, ow, oh),
+                Self::rotate_plane_270_cw(&cr_full, ow, oh),
+                3u8,
+            )
         } else {
-            Self {
-                width: nw,
-                height: nh,
-                y_plane,
-                cb_plane: Vec::new(),
-                cr_plane: Vec::new(),
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_top,
-                crop_right: self.crop_bottom,
-                crop_top: self.crop_right,
-                crop_bottom: self.crop_left,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
+            let (ocw, och) = self.chroma_dims();
+            if ocw > 0
+                && och > 0
+                && (ocw as usize * och as usize) <= self.cb_plane.len()
+                && (ocw as usize * och as usize) <= self.cr_plane.len()
+            {
+                (
+                    Self::rotate_plane_270_cw(&self.cb_plane, ocw, och),
+                    Self::rotate_plane_270_cw(&self.cr_plane, ocw, och),
+                    self.chroma_format,
+                )
+            } else {
+                (Vec::new(), Vec::new(), self.chroma_format)
+            }
+        };
+
+        Self {
+            width: nw,
+            height: nh,
+            y_plane,
+            cb_plane,
+            cr_plane,
+            bit_depth: self.bit_depth,
+            chroma_format: out_chroma_format,
+            crop_left: self.crop_top,
+            crop_right: self.crop_bottom,
+            crop_top: self.crop_right,
+            crop_bottom: self.crop_left,
+            deblock_flags: Vec::new(),
+            deblock_stride: 0,
+            qp_map: Vec::new(),
+            alpha_plane,
+            full_range: self.full_range,
+            matrix_coeffs: self.matrix_coeffs,
+        }
+    }
+
+    fn mirror_plane_horizontal(src: &[u16], w: u32, h: u32) -> Vec<u16> {
+        let wu = w as usize;
+        let hu = h as usize;
+        let mut dst = vec![0u16; wu * hu];
+        for (drow, srow) in dst.chunks_exact_mut(wu).zip(src.chunks_exact(wu)) {
+            for (d, &s) in drow.iter_mut().zip(srow.iter().rev()) {
+                *d = s;
             }
         }
+        dst
+    }
+
+    fn mirror_plane_vertical(src: &[u16], w: u32, h: u32) -> Vec<u16> {
+        let wu = w as usize;
+        let hu = h as usize;
+        let mut dst = vec![0u16; wu * hu];
+        for (drow, srow) in dst
+            .chunks_exact_mut(wu)
+            .zip(src[..wu * hu].chunks_exact(wu).rev())
+        {
+            drow.copy_from_slice(srow);
+        }
+        dst
+    }
+
+    /// Mirror the frame horizontally (left-right flip) in place without extra allocations.
+    pub fn mirror_horizontal_in_place(&mut self) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w > 0 && self.y_plane.len() >= w * h {
+            for row in self.y_plane[..w * h].chunks_exact_mut(w) {
+                row.reverse();
+            }
+        }
+        let (cw, ch) = self.chroma_dims();
+        let cwu = cw as usize;
+        let chu = ch as usize;
+        if cwu > 0 && chu > 0 {
+            if self.cb_plane.len() >= cwu * chu {
+                for row in self.cb_plane[..cwu * chu].chunks_exact_mut(cwu) {
+                    row.reverse();
+                }
+            }
+            if self.cr_plane.len() >= cwu * chu {
+                for row in self.cr_plane[..cwu * chu].chunks_exact_mut(cwu) {
+                    row.reverse();
+                }
+            }
+        }
+        let crop_w = self.cropped_width() as usize;
+        let crop_h = self.cropped_height() as usize;
+        if let Some(ref mut alpha) = self.alpha_plane {
+            let aw = if alpha.len() == crop_w * crop_h && crop_w > 0 {
+                Some(crop_w)
+            } else if alpha.len() == w * h && w > 0 {
+                Some(w)
+            } else {
+                None
+            };
+            if let Some(aw) = aw {
+                for row in alpha.chunks_exact_mut(aw) {
+                    row.reverse();
+                }
+            }
+        }
+        core::mem::swap(&mut self.crop_left, &mut self.crop_right);
+        self.deblock_flags.clear();
+        self.deblock_stride = 0;
+        self.qp_map.clear();
+    }
+
+    /// Mirror the frame vertically (top-bottom flip) in place without extra allocations.
+    pub fn mirror_vertical_in_place(&mut self) {
+        fn flip_rows(plane: &mut [u16], w: usize, h: usize) {
+            if w == 0 || h < 2 || plane.len() < w * h {
+                return;
+            }
+            let slice = &mut plane[..w * h];
+            for y in 0..h / 2 {
+                let top_start = y * w;
+                let bot_start = (h - 1 - y) * w;
+                let (head, tail) = slice.split_at_mut(bot_start);
+                head[top_start..top_start + w].swap_with_slice(&mut tail[..w]);
+            }
+        }
+        let w = self.width as usize;
+        let h = self.height as usize;
+        flip_rows(&mut self.y_plane, w, h);
+        let (cw, ch) = self.chroma_dims();
+        flip_rows(&mut self.cb_plane, cw as usize, ch as usize);
+        flip_rows(&mut self.cr_plane, cw as usize, ch as usize);
+        let crop_w = self.cropped_width() as usize;
+        let crop_h = self.cropped_height() as usize;
+        if let Some(ref mut alpha) = self.alpha_plane {
+            if alpha.len() == crop_w * crop_h && crop_w > 0 {
+                flip_rows(alpha, crop_w, crop_h);
+            } else if alpha.len() == w * h && w > 0 {
+                flip_rows(alpha, w, h);
+            }
+        }
+        core::mem::swap(&mut self.crop_top, &mut self.crop_bottom);
+        self.deblock_flags.clear();
+        self.deblock_stride = 0;
+        self.qp_map.clear();
     }
 
     /// Mirror the frame about the vertical axis (left-right flip)
@@ -1018,77 +1328,45 @@ impl DecodedFrame {
         let w = self.width;
         let h = self.height;
 
-        let mut y_plane = vec![0u16; (w * h) as usize];
-        for dy in 0..h {
-            for dx in 0..w {
-                y_plane[(dy * w + dx) as usize] = self.y_plane[(dy * w + (w - 1 - dx)) as usize];
-            }
-        }
+        let y_plane = Self::mirror_plane_horizontal(&self.y_plane, w, h);
 
-        let alpha_plane = self.alpha_plane.as_ref().map(|alpha| {
-            let mut mirrored = vec![0u16; (w * h) as usize];
-            for dy in 0..h {
-                for dx in 0..w {
-                    mirrored[(dy * w + dx) as usize] = alpha[(dy * w + (w - 1 - dx)) as usize];
-                }
-            }
-            mirrored
+        let alpha_plane = self.alpha_plane.as_ref().and_then(|alpha| {
+            let (aw, ah) = self.alpha_dims(alpha)?;
+            Some(Self::mirror_plane_horizontal(alpha, aw, ah))
         });
 
         let (cw, ch) = self.chroma_dims();
-        if cw > 0 && ch > 0 {
-            let csz = (cw * ch) as usize;
-            let mut cb_plane = vec![0u16; csz];
-            let mut cr_plane = vec![0u16; csz];
-            for dy in 0..ch {
-                for dx in 0..cw {
-                    let si = dy as usize * cw as usize + (cw - 1 - dx) as usize;
-                    let di = dy as usize * cw as usize + dx as usize;
-                    if si < self.cb_plane.len() {
-                        cb_plane[di] = self.cb_plane[si];
-                        cr_plane[di] = self.cr_plane[si];
-                    }
-                }
-            }
-            Self {
-                width: w,
-                height: h,
-                y_plane,
-                cb_plane,
-                cr_plane,
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_right,
-                crop_right: self.crop_left,
-                crop_top: self.crop_top,
-                crop_bottom: self.crop_bottom,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
+        let (cb_plane, cr_plane) = if cw > 0
+            && ch > 0
+            && (cw as usize * ch as usize) <= self.cb_plane.len()
+            && (cw as usize * ch as usize) <= self.cr_plane.len()
+        {
+            (
+                Self::mirror_plane_horizontal(&self.cb_plane, cw, ch),
+                Self::mirror_plane_horizontal(&self.cr_plane, cw, ch),
+            )
         } else {
-            Self {
-                width: w,
-                height: h,
-                y_plane,
-                cb_plane: Vec::new(),
-                cr_plane: Vec::new(),
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_right,
-                crop_right: self.crop_left,
-                crop_top: self.crop_top,
-                crop_bottom: self.crop_bottom,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
+            (Vec::new(), Vec::new())
+        };
+
+        Self {
+            width: w,
+            height: h,
+            y_plane,
+            cb_plane,
+            cr_plane,
+            bit_depth: self.bit_depth,
+            chroma_format: self.chroma_format,
+            crop_left: self.crop_right,
+            crop_right: self.crop_left,
+            crop_top: self.crop_top,
+            crop_bottom: self.crop_bottom,
+            deblock_flags: Vec::new(),
+            deblock_stride: 0,
+            qp_map: Vec::new(),
+            alpha_plane,
+            full_range: self.full_range,
+            matrix_coeffs: self.matrix_coeffs,
         }
     }
 
@@ -1097,77 +1375,45 @@ impl DecodedFrame {
         let w = self.width;
         let h = self.height;
 
-        let mut y_plane = vec![0u16; (w * h) as usize];
-        for dy in 0..h {
-            for dx in 0..w {
-                y_plane[(dy * w + dx) as usize] = self.y_plane[((h - 1 - dy) * w + dx) as usize];
-            }
-        }
+        let y_plane = Self::mirror_plane_vertical(&self.y_plane, w, h);
 
-        let alpha_plane = self.alpha_plane.as_ref().map(|alpha| {
-            let mut mirrored = vec![0u16; (w * h) as usize];
-            for dy in 0..h {
-                for dx in 0..w {
-                    mirrored[(dy * w + dx) as usize] = alpha[((h - 1 - dy) * w + dx) as usize];
-                }
-            }
-            mirrored
+        let alpha_plane = self.alpha_plane.as_ref().and_then(|alpha| {
+            let (aw, ah) = self.alpha_dims(alpha)?;
+            Some(Self::mirror_plane_vertical(alpha, aw, ah))
         });
 
         let (cw, ch) = self.chroma_dims();
-        if cw > 0 && ch > 0 {
-            let csz = (cw * ch) as usize;
-            let mut cb_plane = vec![0u16; csz];
-            let mut cr_plane = vec![0u16; csz];
-            for dy in 0..ch {
-                for dx in 0..cw {
-                    let si = (ch - 1 - dy) as usize * cw as usize + dx as usize;
-                    let di = dy as usize * cw as usize + dx as usize;
-                    if si < self.cb_plane.len() {
-                        cb_plane[di] = self.cb_plane[si];
-                        cr_plane[di] = self.cr_plane[si];
-                    }
-                }
-            }
-            Self {
-                width: w,
-                height: h,
-                y_plane,
-                cb_plane,
-                cr_plane,
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_left,
-                crop_right: self.crop_right,
-                crop_top: self.crop_bottom,
-                crop_bottom: self.crop_top,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
+        let (cb_plane, cr_plane) = if cw > 0
+            && ch > 0
+            && (cw as usize * ch as usize) <= self.cb_plane.len()
+            && (cw as usize * ch as usize) <= self.cr_plane.len()
+        {
+            (
+                Self::mirror_plane_vertical(&self.cb_plane, cw, ch),
+                Self::mirror_plane_vertical(&self.cr_plane, cw, ch),
+            )
         } else {
-            Self {
-                width: w,
-                height: h,
-                y_plane,
-                cb_plane: Vec::new(),
-                cr_plane: Vec::new(),
-                bit_depth: self.bit_depth,
-                chroma_format: self.chroma_format,
-                crop_left: self.crop_left,
-                crop_right: self.crop_right,
-                crop_top: self.crop_bottom,
-                crop_bottom: self.crop_top,
-                deblock_flags: Vec::new(),
-                deblock_stride: 0,
-                qp_map: Vec::new(),
-                alpha_plane,
-                full_range: self.full_range,
-                matrix_coeffs: self.matrix_coeffs,
-            }
+            (Vec::new(), Vec::new())
+        };
+
+        Self {
+            width: w,
+            height: h,
+            y_plane,
+            cb_plane,
+            cr_plane,
+            bit_depth: self.bit_depth,
+            chroma_format: self.chroma_format,
+            crop_left: self.crop_left,
+            crop_right: self.crop_right,
+            crop_top: self.crop_bottom,
+            crop_bottom: self.crop_top,
+            deblock_flags: Vec::new(),
+            deblock_stride: 0,
+            qp_map: Vec::new(),
+            alpha_plane,
+            full_range: self.full_range,
+            matrix_coeffs: self.matrix_coeffs,
         }
     }
 }

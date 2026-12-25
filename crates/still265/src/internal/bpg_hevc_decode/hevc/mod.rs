@@ -5,7 +5,7 @@
 
 pub mod bitstream;
 pub mod cabac;
-mod color_convert;
+pub mod color_convert;
 mod ctu;
 pub mod deblock;
 pub mod debug;
@@ -224,6 +224,26 @@ pub struct ImageInfo {
     pub height: u32,
 }
 
+/// Cached `(skip_deblock, skip_sao)` env flags (avoids per-slice `std::env::var` overhead).
+#[inline]
+fn filter_skip_flags() -> (bool, bool) {
+    #[cfg(feature = "std")]
+    {
+        use std::sync::OnceLock;
+        static FLAGS: OnceLock<(bool, bool)> = OnceLock::new();
+        *FLAGS.get_or_init(|| {
+            let skip_all = std::env::var_os("HEIC_NOFILTER").is_some();
+            let skip_deblock = skip_all || std::env::var_os("HEIC_NODEBLOCK").is_some();
+            let skip_sao = skip_all || std::env::var_os("HEIC_NOSAO").is_some();
+            (skip_deblock, skip_sao)
+        })
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        (false, false)
+    }
+}
+
 fn decode_slice(
     nal: &bitstream::NalUnit<'_>,
     sps: &params::Sps,
@@ -252,42 +272,59 @@ fn decode_slice(
     // 4. Decode all CTUs in the slice
     ctx.decode_slice(frame)?;
 
-    // 5. Apply deblocking filter (skip if HEIC_NOFILTER or HEIC_NODEBLOCK env set)
+    // 5. Choose loop-filter parallelism: stay single-threaded on small frames
+    // and 512x512 HEIC grid tiles (which are already decoded in parallel by the
+    // container layer), and parallelize large single-slice images (>= 1 MP and
+    // >= 16 CTB rows) across up to 4 workers.
     #[cfg(feature = "std")]
-    let skip_all = std::env::var("HEIC_NOFILTER").is_ok();
+    let filter_threads = if sps.pic_height_in_ctbs() >= 16
+        && (frame.width as u64).saturating_mul(frame.height as u64) >= 1_000_000
+    {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(4)
+    } else {
+        1
+    };
     #[cfg(not(feature = "std"))]
-    let skip_all = false;
-    let skip_deblock = skip_all || {
-        #[cfg(feature = "std")]
-        {
-            std::env::var("HEIC_NODEBLOCK").is_ok()
-        }
-        #[cfg(not(feature = "std"))]
-        {
-            false
-        }
-    };
-    let skip_sao = skip_all || {
-        #[cfg(feature = "std")]
-        {
-            std::env::var("HEIC_NOSAO").is_ok()
-        }
-        #[cfg(not(feature = "std"))]
-        {
-            false
-        }
-    };
+    let filter_threads = 1;
+
+    // Respect `pps.tile_info.loop_filter_across_tiles_enabled_flag`.
+    let no_filter_across_tiles = pps
+        .tile_info
+        .as_ref()
+        .is_some_and(|ti| !ti.loop_filter_across_tiles_enabled_flag)
+        && !ctx.tile_grid.is_single();
+    let filter_tile_grid = no_filter_across_tiles.then_some(&ctx.tile_grid);
+
+    let (skip_deblock, skip_sao) = filter_skip_flags();
     if !skip_deblock && !slice_header.slice_deblocking_filter_disabled_flag {
         let beta_offset = slice_header.slice_beta_offset_div2 as i32 * 2;
         let tc_offset = slice_header.slice_tc_offset_div2 as i32 * 2;
         let cb_qp_offset = pps.pps_cb_qp_offset as i32;
         let cr_qp_offset = pps.pps_cr_qp_offset as i32;
-        deblock::apply_deblocking_filter(frame, beta_offset, tc_offset, cb_qp_offset, cr_qp_offset);
+        deblock::apply_deblocking_filter_with_tiles(
+            frame,
+            beta_offset,
+            tc_offset,
+            cb_qp_offset,
+            cr_qp_offset,
+            filter_threads,
+            filter_tile_grid,
+            sps.ctb_size(),
+        );
     }
 
     // 6. Apply SAO (Sample Adaptive Offset)
     if !skip_sao && (slice_header.slice_sao_luma_flag || slice_header.slice_sao_chroma_flag) {
-        sao::apply_sao(frame, &ctx.sao_map, sps.ctb_size());
+        sao::apply_sao_with_tiles(
+            frame,
+            &ctx.sao_map,
+            sps.ctb_size(),
+            filter_threads,
+            filter_tile_grid,
+        );
     }
 
     Ok(())

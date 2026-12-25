@@ -6,6 +6,7 @@
 use alloc::vec::Vec;
 
 use super::picture::{DEBLOCK_FLAG_HORIZ, DEBLOCK_FLAG_VERT, DecodedFrame};
+use super::tile::TileGrid;
 
 /// Beta prime values for deblocking filter (Table 8-12)
 /// Index 0-51 maps QP to beta prime threshold
@@ -95,6 +96,32 @@ pub fn apply_deblocking_filter_threads(
     cr_qp_offset: i32,
     threads: usize,
 ) {
+    apply_deblocking_filter_with_tiles(
+        frame,
+        beta_offset,
+        tc_offset,
+        cb_qp_offset,
+        cr_qp_offset,
+        threads,
+        None,
+        0,
+    );
+}
+
+/// Like [`apply_deblocking_filter_threads`], but when `tile_grid` is `Some(grid)`
+/// (i.e. `loop_filter_across_tiles_enabled_flag == false` with multiple tiles),
+/// skips filtering edges that lie on tile boundaries per H.265 8.7.2.1.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_deblocking_filter_with_tiles(
+    frame: &mut DecodedFrame,
+    beta_offset: i32,
+    tc_offset: i32,
+    cb_qp_offset: i32,
+    cr_qp_offset: i32,
+    threads: usize,
+    tile_grid: Option<&TileGrid>,
+    ctb_size: u32,
+) {
     let (sub_x, sub_y) = match frame.chroma_format {
         1 => (2u32, 2u32),
         2 => (2, 1),
@@ -104,6 +131,20 @@ pub fn apply_deblocking_filter_threads(
     let y_stride = frame.y_stride();
     let c_stride = frame.c_stride();
     let chroma = frame.chroma_format > 0 && !frame.cb_plane.is_empty() && c_stride > 0;
+    let (tile_col_bds_px, tile_row_bds_px) = match tile_grid {
+        Some(tg) if !tg.is_single() && ctb_size > 0 => {
+            let cols = tg.col_bd[1..tg.num_cols() as usize]
+                .iter()
+                .map(|&c| c * ctb_size)
+                .collect();
+            let rows = tg.row_bd[1..tg.num_rows() as usize]
+                .iter()
+                .map(|&r| r * ctb_size)
+                .collect();
+            (cols, rows)
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
     let ctx = DeblockCtx {
         width: frame.width,
         height: frame.height,
@@ -123,6 +164,8 @@ pub fn apply_deblocking_filter_threads(
         tc_offset,
         sub_x,
         sub_y,
+        tile_col_bds_px,
+        tile_row_bds_px,
     };
 
     let c_band_rows = LUMA_BAND_ROWS / sub_y as usize;
@@ -206,6 +249,10 @@ struct DeblockCtx<'a> {
     tc_offset: i32,
     sub_x: u32,
     sub_y: u32,
+    /// Interior tile column boundaries in luma pixels to skip (empty when cross-tile filtering is enabled).
+    tile_col_bds_px: Vec<u32>,
+    /// Interior tile row boundaries in luma pixels to skip (empty when cross-tile filtering is enabled).
+    tile_row_bds_px: Vec<u32>,
 }
 
 /// One plane band plus the edge set it owns for the current pass.
@@ -278,6 +325,10 @@ fn deblock_luma_vert_band(ctx: &DeblockCtx<'_>, band_y0: u32, band: &mut [u16]) 
     let y_end = (band_y0 + band_rows).min(ctx.height);
     let mut x = 8u32;
     while x < ctx.width {
+        if !ctx.tile_col_bds_px.is_empty() && ctx.tile_col_bds_px.contains(&x) {
+            x += 8;
+            continue;
+        }
         let mut y = band_y0;
         while y < y_end {
             let bx = x / 4;
@@ -308,6 +359,10 @@ fn deblock_luma_horiz_band(ctx: &DeblockCtx<'_>, band_y0: u32, band: &mut [u16])
     let band_y1 = band_y0 + band_rows;
     let mut y = band_y0 + 4;
     while y + 4 <= band_y1 && y < ctx.height {
+        if !ctx.tile_row_bds_px.is_empty() && ctx.tile_row_bds_px.contains(&y) {
+            y += 8;
+            continue;
+        }
         let mut x = 0u32;
         while x < ctx.width {
             let bx = x / 4;
@@ -537,6 +592,10 @@ fn deblock_chroma_vert_band(ctx: &DeblockCtx<'_>, qp_offset: i32, band_cy0: u32,
     let y1 = ((band_cy0 + band_rows) * ctx.sub_y).min(ctx.height);
     let mut x = x_step;
     while x < ctx.width {
+        if !ctx.tile_col_bds_px.is_empty() && ctx.tile_col_bds_px.contains(&x) {
+            x += x_step;
+            continue;
+        }
         let mut y = y0;
         while y < y1 {
             let bx = x / 4;
@@ -602,6 +661,10 @@ fn deblock_chroma_horiz_band(
 
     let mut y = y_step;
     while y < ctx.height {
+        if !ctx.tile_row_bds_px.is_empty() && ctx.tile_row_bds_px.contains(&y) {
+            y += y_step;
+            continue;
+        }
         let cy = y / ctx.sub_y;
         if cy >= band_cy0 + 2 && cy + 2 <= band_cy1 {
             let mut x = 0u32;

@@ -9,7 +9,10 @@
 //! Reference: `libbpg/libavcodec/hevc_ps.c` (col_bd/row_bd, ctb_addr_rs_to_ts,
 //! tile_id) and `hevc.c:2343-2346` (boundary availability flags).
 
+use alloc::format;
+
 use super::params::TileInfo;
+use crate::internal::bpg_hevc_decode::error::HevcError;
 
 /// Uniform tile sizes (CTB units) along one axis: `n` tiles spanning `total`
 /// CTBs, per the H.265 6.5.1 uniform-spacing derivation. The single source of
@@ -73,28 +76,150 @@ impl TileGrid {
     /// Build the grid from parsed PPS `TileInfo`. `column_widths`/`row_heights`
     /// in `TileInfo` are in CTBs and cover all but the last tile (the remainder
     /// fills the last); for uniform spacing they are derived per H.265 6.5.1.
-    pub fn from_tile_info(ctb_width: u32, ctb_height: u32, ti: &TileInfo) -> Self {
+    ///
+    /// Returns an error if the tile dimensions are malformed (e.g., zero-width
+    /// tiles, mismatched entry counts, or sum >= `ctb_width`/`ctb_height`).
+    pub fn try_from_tile_info(
+        ctb_width: u32,
+        ctb_height: u32,
+        ti: &TileInfo,
+    ) -> core::result::Result<Self, HevcError> {
         let num_cols = ti.num_tile_columns_minus1 as u32 + 1;
         let num_rows = ti.num_tile_rows_minus1 as u32 + 1;
 
+        if ctb_width == 0 || ctb_height == 0 {
+            return Err(HevcError::InvalidParameterSet {
+                kind: "PPS",
+                msg: format!(
+                    "invalid picture CTB dimensions {}x{}",
+                    ctb_width, ctb_height
+                ),
+            });
+        }
+
         let column_width: Vec<u32> = if ti.uniform_spacing_flag {
+            if num_cols > ctb_width {
+                return Err(HevcError::InvalidParameterSet {
+                    kind: "PPS",
+                    msg: format!(
+                        "tile columns ({}) exceed picture width in CTBs ({})",
+                        num_cols, ctb_width
+                    ),
+                });
+            }
             uniform_spacing(ctb_width, num_cols)
         } else {
-            let mut w: Vec<u32> = ti.column_widths.iter().map(|&v| v as u32).collect();
-            let sum: u32 = w.iter().sum();
-            w.push(ctb_width - sum);
+            if ti.column_widths.len() != ti.num_tile_columns_minus1 as usize {
+                return Err(HevcError::InvalidParameterSet {
+                    kind: "PPS",
+                    msg: format!(
+                        "column_widths length ({}) != num_tile_columns_minus1 ({})",
+                        ti.column_widths.len(),
+                        ti.num_tile_columns_minus1
+                    ),
+                });
+            }
+            let mut w = Vec::with_capacity(num_cols as usize);
+            let mut sum = 0u32;
+            for &v in &ti.column_widths {
+                if v == 0 {
+                    return Err(HevcError::InvalidParameterSet {
+                        kind: "PPS",
+                        msg: "tile column width must be >= 1 CTB".into(),
+                    });
+                }
+                sum = sum
+                    .checked_add(v as u32)
+                    .ok_or_else(|| HevcError::InvalidParameterSet {
+                        kind: "PPS",
+                        msg: "tile column widths sum overflow".into(),
+                    })?;
+                w.push(v as u32);
+            }
+            let last_w = ctb_width
+                .checked_sub(sum)
+                .filter(|&rem| rem >= 1)
+                .ok_or_else(|| HevcError::InvalidParameterSet {
+                    kind: "PPS",
+                    msg: format!(
+                        "tile column widths sum ({}) >= picture CTB width ({})",
+                        sum, ctb_width
+                    ),
+                })?;
+            w.push(last_w);
             w
         };
+
         let row_height: Vec<u32> = if ti.uniform_spacing_flag {
+            if num_rows > ctb_height {
+                return Err(HevcError::InvalidParameterSet {
+                    kind: "PPS",
+                    msg: format!(
+                        "tile rows ({}) exceed picture height in CTBs ({})",
+                        num_rows, ctb_height
+                    ),
+                });
+            }
             uniform_spacing(ctb_height, num_rows)
         } else {
-            let mut h: Vec<u32> = ti.row_heights.iter().map(|&v| v as u32).collect();
-            let sum: u32 = h.iter().sum();
-            h.push(ctb_height - sum);
+            if ti.row_heights.len() != ti.num_tile_rows_minus1 as usize {
+                return Err(HevcError::InvalidParameterSet {
+                    kind: "PPS",
+                    msg: format!(
+                        "row_heights length ({}) != num_tile_rows_minus1 ({})",
+                        ti.row_heights.len(),
+                        ti.num_tile_rows_minus1
+                    ),
+                });
+            }
+            let mut h = Vec::with_capacity(num_rows as usize);
+            let mut sum = 0u32;
+            for &v in &ti.row_heights {
+                if v == 0 {
+                    return Err(HevcError::InvalidParameterSet {
+                        kind: "PPS",
+                        msg: "tile row height must be >= 1 CTB".into(),
+                    });
+                }
+                sum = sum
+                    .checked_add(v as u32)
+                    .ok_or_else(|| HevcError::InvalidParameterSet {
+                        kind: "PPS",
+                        msg: "tile row heights sum overflow".into(),
+                    })?;
+                h.push(v as u32);
+            }
+            let last_h = ctb_height
+                .checked_sub(sum)
+                .filter(|&rem| rem >= 1)
+                .ok_or_else(|| HevcError::InvalidParameterSet {
+                    kind: "PPS",
+                    msg: format!(
+                        "tile row heights sum ({}) >= picture CTB height ({})",
+                        sum, ctb_height
+                    ),
+                })?;
+            h.push(last_h);
             h
         };
 
-        Self::from_sizes(ctb_width, ctb_height, &column_width, &row_height)
+        Ok(Self::from_sizes(
+            ctb_width,
+            ctb_height,
+            &column_width,
+            &row_height,
+        ))
+    }
+
+    /// Build the grid from parsed PPS `TileInfo`. `column_widths`/`row_heights`
+    /// in `TileInfo` are in CTBs and cover all but the last tile (the remainder
+    /// fills the last); for uniform spacing they are derived per H.265 6.5.1.
+    ///
+    /// # Panics
+    /// Panics if `ti` has invalid tile dimensions; prefer [`Self::try_from_tile_info`]
+    /// when decoding untrusted bitstreams.
+    pub fn from_tile_info(ctb_width: u32, ctb_height: u32, ti: &TileInfo) -> Self {
+        Self::try_from_tile_info(ctb_width, ctb_height, ti).expect("valid PPS tile_info")
     }
 
     /// Build a uniform `num_cols x num_rows` grid over a picture of

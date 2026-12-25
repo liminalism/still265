@@ -466,14 +466,18 @@ fn push_property(
 fn orientation_properties(orientation: ImageOrientation) -> Result<Vec<Vec<u8>>, EncodeError> {
     let irot = |value: u8| make_box(*b"irot", vec![value & 3]);
     let imir = |axis: u8| make_box(*b"imir", vec![axis & 1]);
+    // ISO/IEC 23008-12:2022 + MIAF (ISO/IEC 23000-22 §7.3.6.7):
+    //   - `irot`: angle * 90° counter-clockwise (1 = 90° CCW / 270° CW, 2 = 180°, 3 = 270° CCW / 90° CW)
+    //   - `imir`: axis 0 = horizontal axis (top-bottom flip), axis 1 = vertical axis (left-right flip)
+    //   - Transformative property order is strictly `clap` -> `irot` -> `imir`.
     match orientation {
         ImageOrientation::Normal => Ok(Vec::new()),
-        ImageOrientation::MirrorHorizontal => Ok(vec![imir(0)?]),
+        ImageOrientation::MirrorHorizontal => Ok(vec![imir(1)?]),
         ImageOrientation::Rotate180 => Ok(vec![irot(2)?]),
-        ImageOrientation::MirrorVertical => Ok(vec![imir(1)?]),
-        ImageOrientation::Transpose => Ok(vec![imir(0)?, irot(3)?]),
+        ImageOrientation::MirrorVertical => Ok(vec![imir(0)?]),
+        ImageOrientation::Transpose => Ok(vec![irot(3)?, imir(1)?]),
         ImageOrientation::Rotate90 => Ok(vec![irot(3)?]),
-        ImageOrientation::Transverse => Ok(vec![imir(0)?, irot(1)?]),
+        ImageOrientation::Transverse => Ok(vec![irot(1)?, imir(1)?]),
         ImageOrientation::Rotate270 => Ok(vec![irot(1)?]),
     }
 }
@@ -677,8 +681,24 @@ mod tests {
         let rotate = orientation_properties(ImageOrientation::Rotate90).unwrap();
         assert_eq!(&rotate[0][4..8], b"irot");
         assert_eq!(rotate[0][8], 3);
-        let mirror = orientation_properties(ImageOrientation::MirrorHorizontal).unwrap();
-        assert_eq!(&mirror[0][4..8], b"imir");
-        assert_eq!(mirror[0][8], 0);
+        let mirror_h = orientation_properties(ImageOrientation::MirrorHorizontal).unwrap();
+        assert_eq!(&mirror_h[0][4..8], b"imir");
+        assert_eq!(mirror_h[0][8], 1);
+        let mirror_v = orientation_properties(ImageOrientation::MirrorVertical).unwrap();
+        assert_eq!(&mirror_v[0][4..8], b"imir");
+        assert_eq!(mirror_v[0][8], 0);
+        // MIAF requires irot before imir.
+        let transpose = orientation_properties(ImageOrientation::Transpose).unwrap();
+        assert_eq!(transpose.len(), 2);
+        assert_eq!(&transpose[0][4..8], b"irot");
+        assert_eq!(transpose[0][8], 3);
+        assert_eq!(&transpose[1][4..8], b"imir");
+        assert_eq!(transpose[1][8], 1);
+        let transverse = orientation_properties(ImageOrientation::Transverse).unwrap();
+        assert_eq!(transverse.len(), 2);
+        assert_eq!(&transverse[0][4..8], b"irot");
+        assert_eq!(transverse[0][8], 1);
+        assert_eq!(&transverse[1][4..8], b"imir");
+        assert_eq!(transverse[1][8], 1);
     }
 }

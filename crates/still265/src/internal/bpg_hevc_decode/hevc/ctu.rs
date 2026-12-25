@@ -6,6 +6,7 @@
 //! - PU: Prediction Unit (for motion/intra prediction)
 //! - TU: Transform Unit (for residual coding)
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -58,23 +59,112 @@ pub static CU_COUNT_BY_LOG2: [AtomicU32; 7] = [
 ];
 pub static NXN_8X8_COUNT: AtomicU32 = AtomicU32::new(0);
 
+/// Cached `BPG_PARTNXN_STATS` env check (zero env lookups or atomics in default release).
+#[inline]
+fn partnxn_stats_enabled() -> bool {
+    #[cfg(feature = "std")]
+    {
+        use std::sync::OnceLock;
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("BPG_PARTNXN_STATS").is_some())
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        false
+    }
+}
+
+/// Cached `BPG_TILE_DEBUG` env check.
+#[inline]
+fn tile_debug_enabled() -> bool {
+    #[cfg(feature = "std")]
+    {
+        use std::sync::OnceLock;
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("BPG_TILE_DEBUG").is_some())
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        false
+    }
+}
+
 /// Log a syntax element decode for differential testing.
 /// Set SE_TRACE_LIMIT > 0 to enable tracing.
+#[inline(always)]
 #[allow(clippy::absurd_extreme_comparisons)]
 fn se_trace(name: &str, val: i64, cabac: &CabacDecoder) {
-    let num = SE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    if num < SE_TRACE_LIMIT {
-        #[cfg(feature = "std")]
-        {
-            let (range, _, _) = cabac.get_state_extended();
-            let (byte_pos, _, _) = cabac.get_position();
-            eprintln!(
-                "SE#{} {} val={} range={} byte={}",
-                num, name, val, range, byte_pos
-            );
+    if SE_TRACE_LIMIT > 0 {
+        let num = SE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        if num < SE_TRACE_LIMIT {
+            #[cfg(feature = "std")]
+            {
+                let (range, _, _) = cabac.get_state_extended();
+                let (byte_pos, _, _) = cabac.get_position();
+                eprintln!(
+                    "SE#{} {} val={} range={} byte={}",
+                    num, name, val, range, byte_pos
+                );
+            }
         }
     }
     let _ = (name, val, cabac);
+}
+
+/// Precomputed raster-order scaling matrices for all intra components (Y/Cb/Cr)
+/// and transform sizes (4/8/16/32), built once per slice when scaling lists are enabled.
+struct PrecomputedScalingLists {
+    m4: [[u8; 16]; 3],
+    m8: [[u8; 64]; 3],
+    m16: [[u8; 256]; 3],
+    m32: [[u8; 1024]; 3],
+}
+
+impl PrecomputedScalingLists {
+    fn from_scaling_list(sl: &super::params::ScalingListData) -> Box<Self> {
+        let mut out = Box::new(Self {
+            m4: [[16; 16]; 3],
+            m8: [[16; 64]; 3],
+            m16: [[16; 256]; 3],
+            m32: [[16; 1024]; 3],
+        });
+        for c_idx in 0..3u8 {
+            let c = c_idx as usize;
+            for py in 0..4u32 {
+                for px in 0..4u32 {
+                    out.m4[c][(py * 4 + px) as usize] = sl.get_scaling_factor(2, c_idx, px, py);
+                }
+            }
+            for py in 0..8u32 {
+                for px in 0..8u32 {
+                    out.m8[c][(py * 8 + px) as usize] = sl.get_scaling_factor(3, c_idx, px, py);
+                }
+            }
+            for py in 0..16u32 {
+                for px in 0..16u32 {
+                    out.m16[c][(py * 16 + px) as usize] = sl.get_scaling_factor(4, c_idx, px, py);
+                }
+            }
+            for py in 0..32u32 {
+                for px in 0..32u32 {
+                    out.m32[c][(py * 32 + px) as usize] = sl.get_scaling_factor(5, c_idx, px, py);
+                }
+            }
+        }
+        out
+    }
+
+    #[inline]
+    fn matrix(&self, log2_size: u8, c_idx: u8) -> &[u8] {
+        let c = (c_idx as usize).min(2);
+        match log2_size {
+            2 => &self.m4[c],
+            3 => &self.m8[c],
+            4 => &self.m16[c],
+            5 => &self.m32[c],
+            _ => &self.m4[c],
+        }
+    }
 }
 
 /// Chroma QP derivation (H.265 §8.6.1). The qPi→QpC mapping of Table 8-10 is
@@ -169,10 +259,12 @@ pub struct SliceContext<'a> {
     current_qg_y: i32,
     /// SAO parameters per CTB
     pub sao_map: SaoMap,
+    /// Reusable coefficient scratch buffer (avoids 2 KiB stack init/return per TU)
+    coeff_buf: [i16; 1024],
     /// Reusable residual buffer (inverse transform writes all elements, no re-zeroing needed)
     residual_buf: [i16; 1024],
-    /// Reusable scaling matrix buffer
-    scaling_buf: [u8; 1024],
+    /// Precomputed raster-order scaling matrices (built once per slice when enabled)
+    precomputed_scaling: Option<Box<PrecomputedScalingLists>>,
 }
 
 impl<'a> SliceContext<'a> {
@@ -272,12 +364,21 @@ impl<'a> SliceContext<'a> {
         let qp_map = vec![slice_qp as i8; (qp_map_stride * qp_map_height) as usize];
 
         let tile_grid = match (pps.tiles_enabled_flag, pps.tile_info.as_ref()) {
-            (true, Some(ti)) => super::tile::TileGrid::from_tile_info(
+            (true, Some(ti)) => super::tile::TileGrid::try_from_tile_info(
                 sps.pic_width_in_ctbs(),
                 sps.pic_height_in_ctbs(),
                 ti,
-            ),
+            )?,
             _ => super::tile::TileGrid::single(sps.pic_width_in_ctbs(), sps.pic_height_in_ctbs()),
+        };
+
+        let precomputed_scaling = if sps.scaling_list_enabled_flag {
+            pps.pps_scaling_list
+                .as_ref()
+                .or(sps.scaling_list.as_ref())
+                .map(PrecomputedScalingLists::from_scaling_list)
+        } else {
+            None
         };
 
         Ok(Self {
@@ -315,8 +416,9 @@ impl<'a> SliceContext<'a> {
             current_qg_x: -1,
             current_qg_y: -1,
             sao_map: SaoMap::new(sps.pic_width_in_ctbs(), sps.pic_height_in_ctbs()),
+            coeff_buf: [0i16; 1024],
             residual_buf: [0i16; 1024],
-            scaling_buf: [16u8; 1024],
+            precomputed_scaling,
         })
     }
 
@@ -395,8 +497,10 @@ impl<'a> SliceContext<'a> {
 
     /// Decode all CTUs in the slice
     pub fn decode_slice(&mut self, frame: &mut DecodedFrame) -> Result<()> {
-        // Initialize CABAC tracker for debugging
-        debug::init_tracker();
+        // Initialize CABAC tracker only when debug tracing is enabled
+        if DEBUG_TRACE {
+            debug::init_tracker();
+        }
 
         let ctb_size = self.sps.ctb_size();
         let pic_width_in_ctbs = self.sps.pic_width_in_ctbs();
@@ -447,25 +551,27 @@ impl<'a> SliceContext<'a> {
             let x_ctb = self.ctb_x * ctb_size;
             let y_ctb = self.ctb_y * ctb_size;
 
-            // Track CTU position for debugging
-            let (byte_pos, _, _) = self.cabac.get_position();
-            debug::track_ctu_start(ctu_count, byte_pos);
+            // Track CTU position only when debug tracing or tracker is active
+            if DEBUG_TRACE || debug::tracker_active() {
+                let (byte_pos, _, _) = self.cabac.get_position();
+                debug::track_ctu_start(ctu_count, byte_pos);
 
-            // DEBUG: Print CTU state periodically
-            if ctu_count.is_multiple_of(50) || ctu_count <= 3 {
-                let (range, offset) = self.cabac.get_state();
-                debug_trace!(
-                    "DEBUG: CTU {} byte={} cabac=({},{}) x={} y={}",
-                    ctu_count,
-                    byte_pos,
-                    range,
-                    offset,
-                    self.ctb_x,
-                    self.ctb_y
-                );
+                // DEBUG: Print CTU state periodically
+                if ctu_count.is_multiple_of(50) || ctu_count <= 3 {
+                    let (range, offset) = self.cabac.get_state();
+                    debug_trace!(
+                        "DEBUG: CTU {} byte={} cabac=({},{}) x={} y={}",
+                        ctu_count,
+                        byte_pos,
+                        range,
+                        offset,
+                        self.ctb_x,
+                        self.ctb_y
+                    );
+                }
             }
             // Enable debug for CTU 1 (where first large coefficient occurs)
-            self.debug_ctu = ctu_count == 1;
+            self.debug_ctu = DEBUG_TRACE && ctu_count == 1;
 
             self.decode_ctu(x_ctb, y_ctb, frame)?;
             ctu_count += 1;
@@ -521,8 +627,9 @@ impl<'a> SliceContext<'a> {
                 entry_idx += 1;
                 self.reset_contexts();
                 self.reset_qp_prediction();
-                if std::env::var_os("BPG_TILE_DEBUG").is_some() {
+                if tile_debug_enabled() {
                     let (bp, _, _) = self.cabac.get_position();
+                    #[cfg(feature = "std")]
                     eprintln!(
                         "DEC_TILE: enter tile at rs=({},{}) ts={} rbsp_start={:?} cabac_byte_pos={}",
                         next_x,
@@ -548,7 +655,7 @@ impl<'a> SliceContext<'a> {
         }
 
         #[cfg(feature = "std")]
-        if std::env::var("BPG_PARTNXN_STATS").is_ok() {
+        if partnxn_stats_enabled() {
             let c8 = CU_COUNT_BY_LOG2[3].load(Ordering::Relaxed);
             let c16 = CU_COUNT_BY_LOG2[4].load(Ordering::Relaxed);
             let c32 = CU_COUNT_BY_LOG2[5].load(Ordering::Relaxed);
@@ -672,7 +779,17 @@ impl<'a> SliceContext<'a> {
                         self.sps.bit_depth_c() as u32
                     };
                     let c_max = (1u32 << (bit_depth.min(10) - 5)) - 1;
-                    let offset_scale = 1i32 << (bit_depth.saturating_sub(bit_depth.min(10)));
+                    // Per H.265 7.4.3.3.2 & 7.4.9.3, offset shift is signaled in
+                    // pps_range_extension (defaulting to 0 when absent), bounded by
+                    // Max(bitDepth - 10, 0).
+                    let max_shift = bit_depth.saturating_sub(10);
+                    let log2_scale = if c_idx == 0 {
+                        u32::from(self.pps.log2_sao_offset_scale_luma)
+                    } else {
+                        u32::from(self.pps.log2_sao_offset_scale_chroma)
+                    }
+                    .min(max_shift);
+                    let offset_scale = 1i32 << log2_scale;
 
                     let mut offsets_abs = [0u32; 4];
                     for elem in &mut offsets_abs {
@@ -980,7 +1097,7 @@ impl<'a> SliceContext<'a> {
             // At minimum size, can be 2Nx2N or NxN
             let pm = self.decode_part_mode(pred_mode, log2_cb_size)?;
             // Debug: log part_mode for first CTU (and count NxN)
-            if pm == PartMode::PartNxN {
+            if DEBUG_TRACE && pm == PartMode::PartNxN {
                 static NXN_COUNT: core::sync::atomic::AtomicU32 =
                     core::sync::atomic::AtomicU32::new(0);
                 let count = NXN_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -1023,11 +1140,12 @@ impl<'a> SliceContext<'a> {
             PartMode::Part2Nx2N
         };
 
-        // Diagnostic: count CU sizes and 8x8 PartNxN usage (env-gated print at
-        // slice end). Relaxed atomics, negligible cost.
-        CU_COUNT_BY_LOG2[(log2_cb_size as usize).min(6)].fetch_add(1, Ordering::Relaxed);
-        if part_mode == PartMode::PartNxN {
-            NXN_8X8_COUNT.fetch_add(1, Ordering::Relaxed);
+        // Diagnostic: count CU sizes and 8x8 PartNxN usage only when env-gated.
+        if partnxn_stats_enabled() {
+            CU_COUNT_BY_LOG2[(log2_cb_size as usize).min(6)].fetch_add(1, Ordering::Relaxed);
+            if part_mode == PartMode::PartNxN {
+                NXN_8X8_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
         }
 
         // Decode prediction info and get intra modes for scan order
@@ -1679,8 +1797,8 @@ impl<'a> SliceContext<'a> {
         scan_order: ScanOrder,
         frame: &mut DecodedFrame,
     ) -> Result<()> {
-        // Decode coefficients via CABAC
-        let (mut coeff_buf, transform_skip) = residual::decode_residual(
+        // Decode coefficients directly into reusable scratch buffer (avoids 2 KiB init/copy per TU)
+        let info = residual::decode_residual_into(
             &mut self.cabac,
             &mut self.ctx,
             log2_size,
@@ -1691,39 +1809,19 @@ impl<'a> SliceContext<'a> {
             self.pps.transform_skip_enabled_flag,
             x0,
             y0,
+            &mut self.coeff_buf,
+            false,
         )?;
 
-        if coeff_buf.is_zero() {
+        if info.num_nonzero == 0 {
             return Ok(());
         }
 
         let size = 1usize << log2_size;
         let num_coeffs = size * size;
-
-        // Capture the coded (pre-dequant) level distribution for decision analysis.
-        let coded_levels = if super::debug::decision_log_active() {
-            let mut nz = 0u32;
-            let mut abs_level_sum = 0u64;
-            for &c in &coeff_buf.coeffs[..num_coeffs] {
-                if c != 0 {
-                    nz += 1;
-                    abs_level_sum += (c as i64).unsigned_abs();
-                }
-            }
-            Some((nz, abs_level_sum))
-        } else {
-            None
-        };
-
-        // Forensic block dump (env-gated, BPG_STILL_DUMP). Snapshot the coded
-        // levels before they are dequantized in place.
-        let dump_match = super::debug::dump_target()
-            .is_some_and(|(dx, dy, dl, dc)| dx == x0 && dy == y0 && dl == log2_size && dc == c_idx);
-        let dump_levels: Option<Vec<i16>> =
-            dump_match.then(|| coeff_buf.coeffs[..num_coeffs].to_vec());
-
-        // Dequantize coefficients in-place
-        let coeffs = &mut coeff_buf.coeffs;
+        let transform_skip = info.transform_skip;
+        let dc_only = info.last_x == 0 && info.last_y == 0;
+        let is_intra_4x4_luma = log2_size == 2 && c_idx == 0;
 
         let (qp, bit_depth) = match c_idx {
             0 => (self.qp_y, self.sps.bit_depth_y()),
@@ -1737,28 +1835,79 @@ impl<'a> SliceContext<'a> {
             log2_tr_size: log2_size,
         };
 
-        // Use scaling list if enabled (H.265 8.6.3)
-        // Per spec: use PPS scaling list if present, else SPS scaling list
-        let scaling_list = if self.sps.scaling_list_enabled_flag && !transform_skip {
-            self.pps
-                .pps_scaling_list
-                .as_ref()
-                .or(self.sps.scaling_list.as_ref())
+        // Forensic block dump (env-gated, BPG_STILL_DUMP).
+        let dump_match = super::debug::dump_target()
+            .is_some_and(|(dx, dy, dl, dc)| dx == x0 && dy == y0 && dl == log2_size && dc == c_idx);
+
+        // Fast path: DC-only DCT block (exclude 4x4 intra luma DST and transform_skip).
+        // Skips full-block dequantization, full 2D IDCT, and residual buffer writes.
+        if dc_only && !transform_skip && !is_intra_4x4_luma && !dump_match {
+            let dc_level = self.coeff_buf[0];
+            let dc_dequant = if let Some(sl) = self.precomputed_scaling.as_deref() {
+                let m0 = sl.matrix(log2_size, c_idx)[0];
+                transform::dequantize_dc_scaled(dc_level, dequant_params, m0)
+            } else {
+                transform::dequantize_dc(dc_level, dequant_params)
+            };
+            let val = transform::dc_only_idct_value(dc_dequant, bit_depth) as i32;
+
+            if super::debug::decision_log_active() {
+                let residual_energy = (val as i64 * val as i64) as u64 * num_coeffs as u64;
+                super::debug::log_tu(super::debug::TuRecord {
+                    x: x0,
+                    y: y0,
+                    log2_size,
+                    c_idx,
+                    nz: 1,
+                    abs_level_sum: (dc_level as i64).unsigned_abs(),
+                    residual_energy,
+                });
+            }
+
+            if val != 0 {
+                let max_val = (1i32 << bit_depth) - 1;
+                let (plane, stride) = frame.plane_mut(c_idx);
+                for py in 0..size {
+                    let row_start = (y0 as usize + py) * stride + x0 as usize;
+                    let row_end = (row_start + size).min(plane.len());
+                    if row_start < row_end {
+                        for p in &mut plane[row_start..row_end] {
+                            *p = (*p as i32 + val).clamp(0, max_val) as u16;
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        // For DC-only blocks that fall through (4x4 DST, transform_skip, or forensic dump),
+        // zero the tail positions that `decode_residual_into` skipped.
+        if dc_only {
+            self.coeff_buf[1..num_coeffs].fill(0);
+        }
+
+        // Capture the coded (pre-dequant) level distribution for decision analysis.
+        let coded_levels = if super::debug::decision_log_active() {
+            let mut nz = 0u32;
+            let mut abs_level_sum = 0u64;
+            for &c in &self.coeff_buf[..num_coeffs] {
+                if c != 0 {
+                    nz += 1;
+                    abs_level_sum += (c as i64).unsigned_abs();
+                }
+            }
+            Some((nz, abs_level_sum))
         } else {
             None
         };
 
-        if let Some(sl) = scaling_list {
-            // matrixId: intra Y=0, Cb=1, Cr=2 (all HEIC is intra)
-            let matrix_id = c_idx;
-            // Build scaling matrix in raster order for this TU (reuse persistent buffer)
-            let scaling_matrix = &mut self.scaling_buf;
-            for py in 0..size {
-                for px in 0..size {
-                    scaling_matrix[py * size + px] =
-                        sl.get_scaling_factor(log2_size, matrix_id, px as u32, py as u32);
-                }
-            }
+        let dump_levels: Option<Vec<i16>> =
+            dump_match.then(|| self.coeff_buf[..num_coeffs].to_vec());
+
+        // Dequantize coefficients in-place using precomputed scaling matrices if enabled
+        let coeffs = &mut self.coeff_buf;
+        if !transform_skip && let Some(sl) = self.precomputed_scaling.as_deref() {
+            let scaling_matrix = sl.matrix(log2_size, c_idx);
             transform::dequantize_scaled(
                 &mut coeffs[..num_coeffs],
                 dequant_params,
@@ -1790,7 +1939,6 @@ impl<'a> SliceContext<'a> {
                 residual[i] = ((c + rnd) >> bd_shift) as i16;
             }
         } else {
-            let is_intra_4x4_luma = log2_size == 2 && c_idx == 0;
             transform::inverse_transform(coeffs, residual, size, bit_depth, is_intra_4x4_luma);
         }
 

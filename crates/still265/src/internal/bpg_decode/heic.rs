@@ -14,14 +14,26 @@
 //!
 //! All functions return [`DecodeError`](crate::internal::bpg_decode::DecodeError).
 
+use std::borrow::Cow;
 use std::str;
 use std::string::{String, ToString};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
 pub use crate::internal::bpg_hevc_decode::DecodedFrame;
-use crate::internal::bpg_hevc_decode::hevc;
+use crate::internal::bpg_hevc_decode::{HevcError, heif::HevcDecoderConfig, hevc};
 
-use crate::internal::bpg_decode::{DecodeError, DecodeOutput, PixelLayout};
+use crate::internal::bpg_decode::{DecodeError, DecodeOutput, Limits, PixelLayout};
+
+/// Default safety bounds for HEIC grid/overlay canvases to prevent OOM or
+/// integer-overflow panics on malformed containers.
+const DEFAULT_HEIC_LIMITS: Limits = Limits {
+    max_width: Some(32_768),
+    max_height: Some(32_768),
+    max_pixels: Some(256 * 1024 * 1024),
+    max_memory_bytes: Some(2 * 1024 * 1024 * 1024),
+};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -170,23 +182,19 @@ struct ItemInfo {
 
 /// HEVC decoder configuration from an hvcC box.
 /// Carries the full set of hvcC fields so grid/overlay paths can read
-/// chroma_format and bit_depth without decoding a tile first.
+/// chroma_format and bit_depth without decoding a tile first, while sharing
+/// the parsed `HevcDecoderConfig` across tiles without per-tile cloning.
 #[derive(Debug, Clone)]
 struct HvcCConfig {
     pub chroma_format: u8,
     pub bit_depth_luma_minus8: u8,
-    pub length_size_minus_one: u8,
-    pub nal_units: Vec<Vec<u8>>,
+    pub decoder_config: Arc<HevcDecoderConfig>,
 }
 
-impl HvcCConfig {
-    /// Convert to the minimal `HevcDecoderConfig` used by `bpg_hevc_decode`.
-    fn to_bhd(&self) -> crate::internal::bpg_hevc_decode::heif::HevcDecoderConfig {
-        crate::internal::bpg_hevc_decode::heif::HevcDecoderConfig {
-            length_size_minus_one: self.length_size_minus_one,
-            nal_units: self.nal_units.clone(),
-        }
-    }
+#[derive(Debug, Clone, Copy)]
+struct NclxColorInfo {
+    matrix_coefficients: u16,
+    full_range: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -196,14 +204,7 @@ enum ColorInfoKind {
     // there is nothing to wire this payload into without a wider color-
     // management change (see the flag in the cleanup report for this).
     IccProfile,
-    Nclx {
-        // `color_primaries`/`transfer_characteristics` are parsed per the
-        // `colr`/`nclx` box (ISO/IEC 23008-12) but `DecodedFrame` only
-        // carries `full_range`/`matrix_coeffs`, so nothing currently
-        // consumes them; see the cleanup report's latent-bug flag.
-        matrix_coefficients: u16,
-        full_range: bool,
-    },
+    Nclx(NclxColorInfo),
 }
 
 #[derive(Debug, Clone)]
@@ -225,7 +226,7 @@ struct ImageRotation {
 
 #[derive(Debug, Clone, Copy)]
 struct ImageMirror {
-    axis: u8, // 0 = vertical axis (L-R flip), 1 = horizontal axis (T-B flip)
+    axis: u8, // 0 = horizontal axis (T-B flip), 1 = vertical axis (L-R flip) per ISO/IEC 23008-12:2022
 }
 
 #[derive(Debug, Clone)]
@@ -289,7 +290,9 @@ struct Item {
     dimensions: Option<(u32, u32)>,
     hevc_config: Option<HvcCConfig>,
     transforms: Vec<Transform>,
-    color_info: Option<ColorInfoKind>,
+    nclx_color: Option<NclxColorInfo>,
+    #[allow(dead_code)]
+    has_icc_profile: bool,
     auxiliary_type: Option<String>,
 }
 
@@ -315,15 +318,15 @@ impl<'a> HeifContainer<'a> {
 
     fn get_item(&self, item_id: u32) -> Option<Item> {
         let info = self.item_infos.iter().find(|i| i.item_id == item_id)?;
-        let assoc = self.property_assocs.iter().find(|a| a.item_id == item_id);
 
         let mut dimensions = None;
         let mut hevc_config = None;
         let mut transforms = Vec::new();
-        let mut color_info = None;
+        let mut nclx_color = None;
+        let mut has_icc_profile = false;
         let mut auxiliary_type = None;
 
-        if let Some(assoc) = assoc {
+        for assoc in self.property_assocs.iter().filter(|a| a.item_id == item_id) {
             for &(prop_idx, _essential) in &assoc.properties {
                 if prop_idx == 0 {
                     continue;
@@ -346,8 +349,11 @@ impl<'a> HeifContainer<'a> {
                         ItemProperty::Mirror(m) => {
                             transforms.push(Transform::Mirror(*m));
                         }
-                        ItemProperty::ColorInfo(ci) => {
-                            color_info = Some(ci.clone());
+                        ItemProperty::ColorInfo(ColorInfoKind::Nclx(nclx)) => {
+                            nclx_color = Some(*nclx);
+                        }
+                        ItemProperty::ColorInfo(ColorInfoKind::IccProfile) => {
+                            has_icc_profile = true;
                         }
                         ItemProperty::AuxiliaryType(s) => {
                             auxiliary_type = Some(s.clone());
@@ -364,12 +370,13 @@ impl<'a> HeifContainer<'a> {
             dimensions,
             hevc_config,
             transforms,
-            color_info,
+            nclx_color,
+            has_icc_profile,
             auxiliary_type,
         })
     }
 
-    fn get_item_data(&self, item_id: u32) -> Option<&'a [u8]> {
+    fn get_item_data(&self, item_id: u32) -> Option<Cow<'a, [u8]>> {
         let loc = self.item_locations.iter().find(|l| l.item_id == item_id)?;
         if loc.extents.is_empty() {
             return None;
@@ -379,27 +386,39 @@ impl<'a> HeifContainer<'a> {
             1 => self.idat_data?,
             _ => return None,
         };
-        // Single extent fast path
+        // Single extent zero-copy fast path
         if loc.extents.len() == 1 {
             let (off, len) = loc.extents[0];
             let start = usize::try_from(loc.base_offset.checked_add(off)?).ok()?;
             let length = usize::try_from(len).ok()?;
             let end = start.checked_add(length)?;
             if end <= source.len() {
-                return Some(&source[start..end]);
+                return Some(Cow::Borrowed(&source[start..end]));
             }
             return None;
         }
-        // Multiple extents: return first only (uncommon for still images)
-        let (off, len) = loc.extents[0];
-        let start = usize::try_from(loc.base_offset.checked_add(off)?).ok()?;
-        let length = usize::try_from(len).ok()?;
-        let end = start.checked_add(length)?;
-        if end <= source.len() {
-            Some(&source[start..end])
-        } else {
-            None
+        // Multiple extents: validate and concatenate into an owned buffer.
+        let max_combined = source.len().saturating_mul(2);
+        let mut total_len = 0usize;
+        for &(off, len) in &loc.extents {
+            let start = usize::try_from(loc.base_offset.checked_add(off)?).ok()?;
+            let length = usize::try_from(len).ok()?;
+            let end = start.checked_add(length)?;
+            if end > source.len() {
+                return None;
+            }
+            total_len = total_len.checked_add(length)?;
+            if total_len > max_combined {
+                return None;
+            }
         }
+        let mut combined = Vec::with_capacity(total_len);
+        for &(off, len) in &loc.extents {
+            let start = (loc.base_offset + off) as usize;
+            let length = len as usize;
+            combined.extend_from_slice(&source[start..start + length]);
+        }
+        Some(Cow::Owned(combined))
     }
 
     fn find_auxiliary_items(&self, target_id: u32, aux_type_prefix: &str) -> Vec<u32> {
@@ -608,6 +627,9 @@ fn parse_iloc(content: &[u8], locs: &mut Vec<ItemLocation>) -> R<()> {
         pos += 2;
         c
     } else {
+        if content.len() < 10 {
+            return Err(container_err("iloc v2 too short"));
+        }
         let c = u32::from_be_bytes([
             content[pos],
             content[pos + 1],
@@ -618,7 +640,18 @@ fn parse_iloc(content: &[u8], locs: &mut Vec<ItemLocation>) -> R<()> {
         c
     };
 
-    for _ in 0..item_count {
+    let min_item_bytes = (if version < 2 { 2usize } else { 4 })
+        + (if version >= 1 { 2 } else { 0 })
+        + 2
+        + base_offset_size as usize
+        + 2;
+    let max_possible_items = content.len().saturating_sub(pos) / min_item_bytes.max(1);
+    let capped_items = (item_count as usize).min(max_possible_items);
+    let extent_entry_size = (if version >= 1 { index_size as usize } else { 0 })
+        + offset_size as usize
+        + length_size as usize;
+
+    for _ in 0..capped_items {
         let id_size = if version < 2 { 2usize } else { 4 };
         if pos + id_size > content.len() {
             break;
@@ -659,15 +692,24 @@ fn parse_iloc(content: &[u8], locs: &mut Vec<ItemLocation>) -> R<()> {
         if pos + 2 > content.len() {
             break;
         }
-        let extent_count = u16::from_be_bytes([content[pos], content[pos + 1]]);
+        let extent_count = u16::from_be_bytes([content[pos], content[pos + 1]]) as usize;
         pos += 2;
 
-        let mut extents = Vec::with_capacity(extent_count as usize);
+        if extent_entry_size == 0 && extent_count > 1 {
+            return Err(container_err("iloc repeated zero-sized extents"));
+        }
+        if extent_entry_size > 0 {
+            let needed = extent_count
+                .checked_mul(extent_entry_size)
+                .ok_or_else(|| container_err("iloc extent count overflow"))?;
+            if pos + needed > content.len() {
+                return Err(container_err("iloc extents truncated"));
+            }
+        }
+
+        let mut extents = Vec::with_capacity(extent_count);
         for _ in 0..extent_count {
             if version >= 1 && index_size > 0 {
-                if pos + index_size as usize > content.len() {
-                    break;
-                }
                 pos += index_size as usize;
             }
             let ext_off = read_uint(content, &mut pos, offset_size as usize);
@@ -882,8 +924,10 @@ fn parse_hvcc(c: &[u8]) -> Option<HvcCConfig> {
     Some(HvcCConfig {
         chroma_format,
         bit_depth_luma_minus8,
-        length_size_minus_one,
-        nal_units,
+        decoder_config: Arc::new(HevcDecoderConfig {
+            length_size_minus_one,
+            nal_units,
+        }),
     })
 }
 
@@ -896,10 +940,10 @@ fn parse_colr(c: &[u8]) -> Option<ColorInfoKind> {
             if c.len() < 11 {
                 return None;
             }
-            Some(ColorInfoKind::Nclx {
+            Some(ColorInfoKind::Nclx(NclxColorInfo {
                 matrix_coefficients: u16::from_be_bytes([c[8], c[9]]),
                 full_range: (c[10] >> 7) != 0,
-            })
+            }))
         }
         b"prof" | b"ricc" => Some(ColorInfoKind::IccProfile),
         _ => None,
@@ -1081,70 +1125,154 @@ fn parse_iref(content: &[u8], refs: &mut Vec<ItemReference>) -> R<()> {
 
 fn hevc_decode_item_data(item: &Item, data: &[u8]) -> R<DecodedFrame> {
     if let Some(ref cfg) = item.hevc_config {
-        hevc::decode_with_config(&cfg.to_bhd(), data).map_err(DecodeError::HevcDecode)
+        hevc::decode_with_config(&cfg.decoder_config, data).map_err(DecodeError::HevcDecode)
     } else {
         hevc::decode(data).map_err(DecodeError::HevcDecode)
     }
+}
+
+fn parse_raw_hevc_sps_info(data: &[u8]) -> Result<(u32, u32, u8, u8), HevcError> {
+    let nal_units = hevc::bitstream::parse_nal_units(data)?;
+    for nal in &nal_units {
+        if nal.nal_type == hevc::bitstream::NalType::SpsNut {
+            let sps = hevc::params::parse_sps(&nal.payload)?;
+            let (width, height) = if sps.conformance_window_flag {
+                let (sub_w, sub_h) = match sps.chroma_format_idc {
+                    0 => (1u32, 1u32),
+                    1 => (2, 2),
+                    2 => (2, 1),
+                    3 => (1, 1),
+                    _ => (2, 2),
+                };
+                let cl = sps.conf_win_offset.0.saturating_mul(sub_w);
+                let cr = sps.conf_win_offset.1.saturating_mul(sub_w);
+                let ct = sps.conf_win_offset.2.saturating_mul(sub_h);
+                let cb = sps.conf_win_offset.3.saturating_mul(sub_h);
+                let w = sps
+                    .pic_width_in_luma_samples
+                    .saturating_sub(cl)
+                    .saturating_sub(cr)
+                    .max(1);
+                let h = sps
+                    .pic_height_in_luma_samples
+                    .saturating_sub(ct)
+                    .saturating_sub(cb)
+                    .max(1);
+                (w, h)
+            } else {
+                (
+                    sps.pic_width_in_luma_samples,
+                    sps.pic_height_in_luma_samples,
+                )
+            };
+            return Ok((width, height, sps.bit_depth_y(), sps.chroma_format_idc));
+        }
+    }
+    Err(HevcError::MissingParameterSet("SPS"))
+}
+
+fn validate_canvas_dims(width: u32, height: u32, chroma_format: u8, limits: &Limits) -> R<()> {
+    if width == 0 || height == 0 {
+        return Err(invalid_data("zero image dimensions"));
+    }
+    limits.check_dimensions(width, height)?;
+    width
+        .checked_mul(height)
+        .ok_or(DecodeError::LimitExceeded("dimensions overflow u32"))?;
+
+    let luma_samples = u64::from(width) * u64::from(height);
+    let chroma_samples = match chroma_format {
+        0 => 0,
+        1 => u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2)) * 2,
+        2 => u64::from(width.div_ceil(2)) * u64::from(height) * 2,
+        3 => luma_samples.saturating_mul(2),
+        _ => u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2)) * 2,
+    };
+    let plane_bytes = luma_samples
+        .saturating_add(chroma_samples)
+        .saturating_mul(2);
+    let block_bytes = u64::from(width.div_ceil(4))
+        .saturating_mul(u64::from(height.div_ceil(4)))
+        .saturating_mul(2);
+    limits.check_memory(plane_bytes.saturating_add(block_bytes))?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Decode pipeline
 // ---------------------------------------------------------------------------
 
-fn apply_color_info(frame: &mut DecodedFrame, color_info: &Option<ColorInfoKind>) {
-    if let Some(ColorInfoKind::Nclx {
-        full_range,
-        matrix_coefficients,
-        ..
-    }) = color_info
-    {
-        frame.full_range = *full_range;
-        frame.matrix_coeffs = *matrix_coefficients as u8;
+fn apply_color_info(frame: &mut DecodedFrame, nclx: Option<NclxColorInfo>) {
+    if let Some(nclx) = nclx {
+        frame.full_range = nclx.full_range;
+        frame.matrix_coeffs = nclx.matrix_coefficients as u8;
     }
 }
 
 fn apply_transforms(frame: DecodedFrame, transforms: &[Transform]) -> DecodedFrame {
     let mut f = frame;
     for t in transforms {
-        f = match t {
-            Transform::CleanAperture(clap) => apply_clean_aperture(f, clap),
+        match t {
+            Transform::CleanAperture(clap) => f = apply_clean_aperture(f, clap),
+            // ISO/IEC 23008-12:2022 §6.5.12:
+            //   axis == 0: horizontal axis (top-to-bottom flip)
+            //   axis == 1: vertical axis (left-to-right flip)
             Transform::Mirror(m) => match m.axis {
-                0 => f.mirror_horizontal(),
-                1 => f.mirror_vertical(),
-                _ => f,
+                0 => f.mirror_vertical_in_place(),
+                1 => f.mirror_horizontal_in_place(),
+                _ => {}
             },
             Transform::Rotation(r) => match r.angle {
-                90 => f.rotate_90_cw(),
-                180 => f.rotate_180(),
-                270 => f.rotate_270_cw(),
-                _ => f,
+                90 => f = f.rotate_90_cw(),
+                180 => f.rotate_180_in_place(),
+                270 => f = f.rotate_270_cw(),
+                _ => {}
             },
-        };
+        }
     }
     f
 }
 
-fn decode_item(container: &HeifContainer<'_>, item: &Item, depth: u32) -> R<DecodedFrame> {
+fn decode_item_raw(
+    container: &HeifContainer<'_>,
+    item: &Item,
+    depth: u32,
+    limits: &Limits,
+) -> R<DecodedFrame> {
     if depth > 8 {
         return Err(invalid_data("derived image reference chain too deep"));
     }
     let mut frame = match item.kind {
-        ItemKind::Grid => decode_grid(container, item)?,
-        ItemKind::Iden => decode_iden(container, item, depth)?,
-        ItemKind::Iovl => decode_iovl(container, item, depth)?,
+        ItemKind::Grid => decode_grid(container, item, limits)?,
+        ItemKind::Iden => decode_iden(container, item, depth, limits)?,
+        ItemKind::Iovl => decode_iovl(container, item, depth, limits)?,
         _ => {
             let data = container
                 .get_item_data(item.id)
                 .ok_or_else(|| invalid_data("missing image data"))?;
-            hevc_decode_item_data(item, data)?
+            hevc_decode_item_data(item, &data)?
         }
     };
-    apply_color_info(&mut frame, &item.color_info);
-    let frame = apply_transforms(frame, &item.transforms);
+    apply_color_info(&mut frame, item.nclx_color);
     Ok(frame)
 }
 
-fn decode_iden(container: &HeifContainer<'_>, item: &Item, depth: u32) -> R<DecodedFrame> {
+fn decode_item(
+    container: &HeifContainer<'_>,
+    item: &Item,
+    depth: u32,
+    limits: &Limits,
+) -> R<DecodedFrame> {
+    let frame = decode_item_raw(container, item, depth, limits)?;
+    Ok(apply_transforms(frame, &item.transforms))
+}
+
+fn decode_iden(
+    container: &HeifContainer<'_>,
+    item: &Item,
+    depth: u32,
+    limits: &Limits,
+) -> R<DecodedFrame> {
     let source_ids = container.get_item_references(item.id, FourCC::DIMG);
     let &source_id = source_ids
         .first()
@@ -1152,10 +1280,103 @@ fn decode_iden(container: &HeifContainer<'_>, item: &Item, depth: u32) -> R<Deco
     let source = container
         .get_item(source_id)
         .ok_or_else(|| invalid_data("iden dimg target not found"))?;
-    decode_item(container, &source, depth + 1)
+    decode_item(container, &source, depth + 1, limits)
 }
 
-fn decode_grid(container: &HeifContainer<'_>, grid_item: &Item) -> R<DecodedFrame> {
+struct GridTileTask<'a> {
+    decoder_config: Arc<HevcDecoderConfig>,
+    data: Cow<'a, [u8]>,
+}
+
+fn blit_grid_tile(
+    output: &mut DecodedFrame,
+    tile_frame: &DecodedFrame,
+    tile_idx: usize,
+    cols: u32,
+    tile_width: u32,
+    tile_height: u32,
+) {
+    if tile_idx == 0 {
+        output.full_range = tile_frame.full_range;
+        output.matrix_coeffs = tile_frame.matrix_coeffs;
+    }
+    let tile_row = tile_idx as u32 / cols;
+    let tile_col = tile_idx as u32 % cols;
+    let Some(dst_x) = tile_col.checked_mul(tile_width) else {
+        return;
+    };
+    let Some(dst_y) = tile_row.checked_mul(tile_height) else {
+        return;
+    };
+    if dst_x >= output.width || dst_y >= output.height {
+        return;
+    }
+
+    let copy_w = tile_frame
+        .cropped_width()
+        .min(tile_width)
+        .min(output.width - dst_x) as usize;
+    let copy_h = tile_frame
+        .cropped_height()
+        .min(tile_height)
+        .min(output.height - dst_y) as usize;
+    if copy_w == 0 || copy_h == 0 {
+        return;
+    }
+    let src_x_start = tile_frame.crop_left as usize;
+    let src_y_start = tile_frame.crop_top as usize;
+    let src_ys = tile_frame.y_stride();
+    let dst_ys = output.y_stride();
+    let dst_x_us = dst_x as usize;
+    let dst_y_us = dst_y as usize;
+
+    // Luma
+    for row in 0..copy_h {
+        let src_off = (src_y_start + row) * src_ys + src_x_start;
+        let dst_off = (dst_y_us + row) * dst_ys + dst_x_us;
+        if src_off + copy_w <= tile_frame.y_plane.len() && dst_off + copy_w <= output.y_plane.len()
+        {
+            output.y_plane[dst_off..dst_off + copy_w]
+                .copy_from_slice(&tile_frame.y_plane[src_off..src_off + copy_w]);
+        }
+    }
+
+    // Chroma
+    if output.chroma_format > 0 && tile_frame.chroma_format == output.chroma_format {
+        let (sub_x, sub_y) = output.chroma_subsampling();
+        let c_copy_w = (copy_w as u32).div_ceil(sub_x) as usize;
+        let c_copy_h = (copy_h as u32).div_ceil(sub_y) as usize;
+        let c_dst_x = (dst_x / sub_x) as usize;
+        let c_dst_y = (dst_y / sub_y) as usize;
+        let c_src_x = (tile_frame.crop_left / sub_x) as usize;
+        let c_src_y = (tile_frame.crop_top / sub_y) as usize;
+        let src_cs = tile_frame.c_stride();
+        let dst_cs = output.c_stride();
+        let max_cw = c_copy_w
+            .min(src_cs.saturating_sub(c_src_x))
+            .min(dst_cs.saturating_sub(c_dst_x));
+        if max_cw > 0 {
+            for row in 0..c_copy_h {
+                let src_off = (c_src_y + row) * src_cs + c_src_x;
+                let dst_off = (c_dst_y + row) * dst_cs + c_dst_x;
+                if src_off + max_cw <= tile_frame.cb_plane.len()
+                    && dst_off + max_cw <= output.cb_plane.len()
+                {
+                    output.cb_plane[dst_off..dst_off + max_cw]
+                        .copy_from_slice(&tile_frame.cb_plane[src_off..src_off + max_cw]);
+                    output.cr_plane[dst_off..dst_off + max_cw]
+                        .copy_from_slice(&tile_frame.cr_plane[src_off..src_off + max_cw]);
+                }
+            }
+        }
+    }
+}
+
+fn decode_grid(
+    container: &HeifContainer<'_>,
+    grid_item: &Item,
+    limits: &Limits,
+) -> R<DecodedFrame> {
     let grid_data = container
         .get_item_data(grid_item.id)
         .ok_or_else(|| invalid_data("missing grid descriptor"))?;
@@ -1189,102 +1410,151 @@ fn decode_grid(container: &HeifContainer<'_>, grid_item: &Item) -> R<DecodedFram
     let first_tile = container
         .get_item(tile_ids[0])
         .ok_or_else(|| invalid_data("missing tile item"))?;
-    let tile_cfg = first_tile
+    let first_tile_cfg = first_tile
         .hevc_config
         .as_ref()
         .ok_or_else(|| invalid_data("missing tile hvcC config"))?;
     let (tile_width, tile_height) = first_tile
         .dimensions
+        .or_else(|| {
+            hevc::get_info_from_config(&first_tile_cfg.decoder_config)
+                .ok()
+                .map(|info| (info.width, info.height))
+        })
         .ok_or_else(|| invalid_data("missing tile dimensions"))?;
+    if tile_width == 0 || tile_height == 0 {
+        return Err(invalid_data("zero tile dimensions"));
+    }
 
-    let bit_depth = tile_cfg.bit_depth_luma_minus8 + 8;
-    let chroma_format = tile_cfg.chroma_format;
+    let bit_depth = first_tile_cfg.bit_depth_luma_minus8 + 8;
+    let chroma_format = first_tile_cfg.chroma_format;
+    validate_canvas_dims(output_width, output_height, chroma_format, limits)?;
+
+    // Deduplicate unique tile payloads so repeated `dimg` item IDs never
+    // amplify owned multi-extent buffers, and cap cumulative owned payload
+    // memory against the container source length.
+    let mut unique_by_id: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    let mut unique_tiles: Vec<GridTileTask<'_>> = Vec::new();
+    let mut task_indices: Vec<usize> = Vec::with_capacity(tile_ids.len());
+    let max_owned_bytes = container.data.len().saturating_mul(2);
+    let mut owned_bytes = 0usize;
+    for &tid in &tile_ids {
+        if let Some(&u_idx) = unique_by_id.get(&tid) {
+            task_indices.push(u_idx);
+            continue;
+        }
+        let tile_item = container
+            .get_item(tid)
+            .ok_or_else(|| invalid_data("missing tile item"))?;
+        let tile_cfg = tile_item.hevc_config.as_ref().unwrap_or(first_tile_cfg);
+        if tile_cfg.bit_depth_luma_minus8 + 8 != bit_depth
+            || tile_cfg.chroma_format != chroma_format
+        {
+            return Err(invalid_data("grid tile format mismatch"));
+        }
+        let data = container
+            .get_item_data(tid)
+            .ok_or_else(|| invalid_data("missing tile data"))?;
+        if let Cow::Owned(ref buf) = data {
+            owned_bytes = owned_bytes
+                .checked_add(buf.len())
+                .ok_or(DecodeError::LimitExceeded("grid tile payload overflow"))?;
+            if owned_bytes > max_owned_bytes {
+                return Err(DecodeError::LimitExceeded("grid tile payload too large"));
+            }
+        }
+        let u_idx = unique_tiles.len();
+        unique_tiles.push(GridTileTask {
+            decoder_config: Arc::clone(&tile_cfg.decoder_config),
+            data,
+        });
+        unique_by_id.insert(tid, u_idx);
+        task_indices.push(u_idx);
+    }
+
     let mut output =
-        DecodedFrame::with_params(output_width, output_height, bit_depth, chroma_format);
+        DecodedFrame::with_params_filled(output_width, output_height, bit_depth, chroma_format, 0);
 
-    let tile_data_list: Vec<&[u8]> = tile_ids
-        .iter()
-        .map(|&tid| {
-            container
-                .get_item_data(tid)
-                .ok_or_else(|| invalid_data("missing tile data"))
-        })
-        .collect::<R<_>>()?;
+    let tile_count = task_indices.len();
+    let num_workers = if tile_count <= 1 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(tile_count)
+    };
 
-    let decoded_tiles: Vec<DecodedFrame> = tile_data_list
-        .iter()
-        .map(|tile_data| {
-            hevc::decode_with_config(&tile_cfg.to_bhd(), tile_data).map_err(DecodeError::HevcDecode)
-        })
-        .collect::<R<_>>()?;
-
-    for (tile_idx, tile_frame) in decoded_tiles.iter().enumerate() {
-        if tile_idx == 0 {
-            output.full_range = tile_frame.full_range;
-            output.matrix_coeffs = tile_frame.matrix_coeffs;
+    if num_workers <= 1 {
+        for (tile_idx, &u_idx) in task_indices.iter().enumerate() {
+            let task = &unique_tiles[u_idx];
+            let tile_frame = hevc::decode_with_config(&task.decoder_config, &task.data)
+                .map_err(DecodeError::HevcDecode)?;
+            blit_grid_tile(
+                &mut output,
+                &tile_frame,
+                tile_idx,
+                cols,
+                tile_width,
+                tile_height,
+            );
         }
-        let tile_row = tile_idx as u32 / cols;
-        let tile_col = tile_idx as u32 % cols;
-        let dst_x = tile_col * tile_width;
-        let dst_y = tile_row * tile_height;
+    } else {
+        let next_idx = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let output_mutex = Mutex::new(&mut output);
+        let first_err: Mutex<Option<DecodeError>> = Mutex::new(None);
 
-        let copy_w = tile_frame
-            .cropped_width()
-            .min(output_width.saturating_sub(dst_x));
-        let copy_h = tile_frame
-            .cropped_height()
-            .min(output_height.saturating_sub(dst_y));
-        let src_x_start = tile_frame.crop_left;
-        let src_y_start = tile_frame.crop_top;
-
-        // Luma
-        for row in 0..copy_h {
-            let src_row = (src_y_start + row) as usize;
-            let dst_row = (dst_y + row) as usize;
-            for col in 0..copy_w {
-                let src_col = (src_x_start + col) as usize;
-                let dst_col = (dst_x + col) as usize;
-                let y_stride = output.y_stride();
-                output.y_plane[dst_row * y_stride + dst_col] =
-                    tile_frame.y_plane[src_row * tile_frame.y_stride() + src_col];
-            }
-        }
-        // Chroma
-        if chroma_format > 0 {
-            let (sub_x, sub_y) = match chroma_format {
-                1 => (2u32, 2u32),
-                2 => (2, 1),
-                3 => (1, 1),
-                _ => (2, 2),
-            };
-            let c_copy_w = copy_w.div_ceil(sub_x);
-            let c_copy_h = copy_h.div_ceil(sub_y);
-            let c_dst_x = dst_x / sub_x;
-            let c_dst_y = dst_y / sub_y;
-            let c_src_x = src_x_start / sub_x;
-            let c_src_y = src_y_start / sub_y;
-            let src_cs = tile_frame.c_stride();
-            let dst_cs = output.c_stride();
-            for row in 0..c_copy_h {
-                let sr = (c_src_y + row) as usize;
-                let dr = (c_dst_y + row) as usize;
-                for col in 0..c_copy_w {
-                    let sc = (c_src_x + col) as usize;
-                    let dc = (c_dst_x + col) as usize;
-                    let si = sr * src_cs + sc;
-                    let di = dr * dst_cs + dc;
-                    if si < tile_frame.cb_plane.len() && di < output.cb_plane.len() {
-                        output.cb_plane[di] = tile_frame.cb_plane[si];
-                        output.cr_plane[di] = tile_frame.cr_plane[si];
+        std::thread::scope(|scope| {
+            for _ in 0..num_workers {
+                scope.spawn(|| {
+                    while !failed.load(Ordering::Relaxed) {
+                        let tile_idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if tile_idx >= tile_count {
+                            break;
+                        }
+                        let task = &unique_tiles[task_indices[tile_idx]];
+                        let tile_frame =
+                            match hevc::decode_with_config(&task.decoder_config, &task.data) {
+                                Ok(f) => f,
+                                Err(e) => {
+                                    failed.store(true, Ordering::Relaxed);
+                                    let mut guard =
+                                        first_err.lock().unwrap_or_else(|p| p.into_inner());
+                                    if guard.is_none() {
+                                        *guard = Some(DecodeError::HevcDecode(e));
+                                    }
+                                    break;
+                                }
+                            };
+                        let mut out = output_mutex.lock().unwrap_or_else(|p| p.into_inner());
+                        blit_grid_tile(
+                            &mut out,
+                            &tile_frame,
+                            tile_idx,
+                            cols,
+                            tile_width,
+                            tile_height,
+                        );
                     }
-                }
+                });
             }
+        });
+
+        if let Some(err) = first_err.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            return Err(err);
         }
     }
+
     Ok(output)
 }
 
-fn decode_iovl(container: &HeifContainer<'_>, iovl_item: &Item, depth: u32) -> R<DecodedFrame> {
+fn decode_iovl(
+    container: &HeifContainer<'_>,
+    iovl_item: &Item,
+    depth: u32,
+    limits: &Limits,
+) -> R<DecodedFrame> {
     let iovl_data = container
         .get_item_data(iovl_item.id)
         .ok_or_else(|| invalid_data("missing overlay descriptor"))?;
@@ -1299,21 +1569,33 @@ fn decode_iovl(container: &HeifContainer<'_>, iovl_item: &Item, depth: u32) -> R
         return Err(invalid_data("overlay has no tile references"));
     }
 
+    // ISO/IEC 23008-12 §6.6.2.4.2 `ImageOverlay`:
+    //   uint(8) version = 0;
+    //   uint(8) flags;
+    //   uint(16) canvas_fill_value[4];
+    //   uint(FieldLength) output_width, output_height;
+    //   for each dimg: int(FieldLength) horizontal_offset, vertical_offset;
     let off_size = if large { 4usize } else { 2 };
     let per_tile = 2 * off_size;
-    let fixed_end = 4 + 2 * off_size;
-    let tile_data_size = tile_ids.len() * per_tile;
-    let fill_bytes = iovl_data
+    let header_and_fill: usize = 2 + 8; // version(1) + flags(1) + 4 * u16 fill
+    let tile_data_size = tile_ids
         .len()
-        .checked_sub(fixed_end + tile_data_size)
-        .ok_or_else(|| invalid_data("overlay descriptor too short for tiles"))?;
-
-    let num_fill_channels = fill_bytes / 2;
-    let mut fill_values = [0u16; 4];
-    for i in 0..num_fill_channels.min(4) {
-        fill_values[i] = u16::from_be_bytes([iovl_data[4 + i * 2], iovl_data[4 + i * 2 + 1]]);
+        .checked_mul(per_tile)
+        .ok_or_else(|| invalid_data("overlay descriptor size overflow"))?;
+    let required_size = header_and_fill
+        .checked_add(2 * off_size)
+        .and_then(|n| n.checked_add(tile_data_size))
+        .ok_or_else(|| invalid_data("overlay descriptor size overflow"))?;
+    if iovl_data.len() < required_size {
+        return Err(invalid_data("overlay descriptor too short for tiles"));
     }
-    let mut pos = 4 + fill_bytes;
+
+    let num_fill_channels = 4usize;
+    let mut fill_values = [0u16; 4];
+    for i in 0..4 {
+        fill_values[i] = u16::from_be_bytes([iovl_data[2 + i * 2], iovl_data[2 + i * 2 + 1]]);
+    }
+    let mut pos = header_and_fill;
 
     let (canvas_width, canvas_height) = if large {
         if pos + 8 > iovl_data.len() {
@@ -1384,9 +1666,10 @@ fn decode_iovl(container: &HeifContainer<'_>, iovl_item: &Item, depth: u32) -> R
         .ok_or_else(|| invalid_data("missing overlay tile hvcC"))?;
     let bit_depth = first_tile_cfg.bit_depth_luma_minus8 + 8;
     let chroma_format = first_tile_cfg.chroma_format;
+    validate_canvas_dims(canvas_width, canvas_height, chroma_format, limits)?;
 
     let mut output =
-        DecodedFrame::with_params(canvas_width, canvas_height, bit_depth, chroma_format);
+        DecodedFrame::with_params_filled(canvas_width, canvas_height, bit_depth, chroma_format, 0);
     let fill_shift = 16u32.saturating_sub(bit_depth as u32);
     let y_fill = fill_values[0] >> fill_shift;
     let cb_fill = if num_fill_channels > 1 {
@@ -1407,60 +1690,83 @@ fn decode_iovl(container: &HeifContainer<'_>, iovl_item: &Item, depth: u32) -> R
         let tile_item = container
             .get_item(tile_id)
             .ok_or_else(|| invalid_data("missing overlay tile"))?;
-        let tile_frame = decode_item(container, &tile_item, depth + 1)?;
+        let tile_frame = decode_item(container, &tile_item, depth + 1, limits)?;
         if idx == 0 {
             output.full_range = tile_frame.full_range;
             output.matrix_coeffs = tile_frame.matrix_coeffs;
         }
-        let (off_x, off_y) = offsets[idx];
-        let dst_x = off_x.max(0) as u32;
-        let dst_y = off_y.max(0) as u32;
-        let copy_w = tile_frame
-            .cropped_width()
+        let tile_w = tile_frame.cropped_width();
+        let tile_h = tile_frame.cropped_height();
+        let off_x = i64::from(offsets[idx].0);
+        let off_y = i64::from(offsets[idx].1);
+        if off_x >= i64::from(canvas_width)
+            || off_y >= i64::from(canvas_height)
+            || off_x + i64::from(tile_w) <= 0
+            || off_y + i64::from(tile_h) <= 0
+        {
+            continue;
+        }
+
+        let (src_skip_x, dst_x) = if off_x < 0 {
+            ((-off_x) as u32, 0u32)
+        } else {
+            (0u32, off_x as u32)
+        };
+        let (src_skip_y, dst_y) = if off_y < 0 {
+            ((-off_y) as u32, 0u32)
+        } else {
+            (0u32, off_y as u32)
+        };
+
+        let copy_w = tile_w
+            .saturating_sub(src_skip_x)
             .min(canvas_width.saturating_sub(dst_x));
-        let copy_h = tile_frame
-            .cropped_height()
+        let copy_h = tile_h
+            .saturating_sub(src_skip_y)
             .min(canvas_height.saturating_sub(dst_y));
+        if copy_w == 0 || copy_h == 0 {
+            continue;
+        }
+        let src_x_start = tile_frame.crop_left.saturating_add(src_skip_x);
+        let src_y_start = tile_frame.crop_top.saturating_add(src_skip_y);
+        let src_ys = tile_frame.y_stride();
+        let dst_ys = output.y_stride();
+        let cw_us = copy_w as usize;
 
         for row in 0..copy_h {
-            let src_row = (tile_frame.crop_top + row) as usize;
-            let dst_row = (dst_y + row) as usize;
-            for col in 0..copy_w {
-                let src_col = (tile_frame.crop_left + col) as usize;
-                let dst_col = (dst_x + col) as usize;
-                let si = src_row * tile_frame.y_stride() + src_col;
-                let di = dst_row * output.y_stride() + dst_col;
-                if si < tile_frame.y_plane.len() && di < output.y_plane.len() {
-                    output.y_plane[di] = tile_frame.y_plane[si];
-                }
+            let src_off = (src_y_start + row) as usize * src_ys + src_x_start as usize;
+            let dst_off = (dst_y + row) as usize * dst_ys + dst_x as usize;
+            if src_off + cw_us <= tile_frame.y_plane.len()
+                && dst_off + cw_us <= output.y_plane.len()
+            {
+                output.y_plane[dst_off..dst_off + cw_us]
+                    .copy_from_slice(&tile_frame.y_plane[src_off..src_off + cw_us]);
             }
         }
-        if chroma_format > 0 {
-            let (sub_x, sub_y) = match chroma_format {
-                1 => (2u32, 2u32),
-                2 => (2, 1),
-                3 => (1, 1),
-                _ => (2, 2),
-            };
-            let c_copy_w = copy_w.div_ceil(sub_x);
-            let c_copy_h = copy_h.div_ceil(sub_y);
-            let c_dst_x = dst_x / sub_x;
-            let c_dst_y = dst_y / sub_y;
-            let c_src_x = tile_frame.crop_left / sub_x;
-            let c_src_y = tile_frame.crop_top / sub_y;
+        if chroma_format > 0 && tile_frame.chroma_format == chroma_format {
+            let (sub_x, sub_y) = output.chroma_subsampling();
+            let c_copy_w = copy_w.div_ceil(sub_x) as usize;
+            let c_copy_h = copy_h.div_ceil(sub_y) as usize;
+            let c_dst_x = (dst_x / sub_x) as usize;
+            let c_dst_y = (dst_y / sub_y) as usize;
+            let c_src_x = (src_x_start / sub_x) as usize;
+            let c_src_y = (src_y_start / sub_y) as usize;
             let src_cs = tile_frame.c_stride();
             let dst_cs = output.c_stride();
-            for row in 0..c_copy_h {
-                let sr = (c_src_y + row) as usize;
-                let dr = (c_dst_y + row) as usize;
-                for col in 0..c_copy_w {
-                    let sc = (c_src_x + col) as usize;
-                    let dc = (c_dst_x + col) as usize;
-                    let si = sr * src_cs + sc;
-                    let di = dr * dst_cs + dc;
-                    if si < tile_frame.cb_plane.len() && di < output.cb_plane.len() {
-                        output.cb_plane[di] = tile_frame.cb_plane[si];
-                        output.cr_plane[di] = tile_frame.cr_plane[si];
+            let max_cw = c_copy_w
+                .min(src_cs.saturating_sub(c_src_x))
+                .min(dst_cs.saturating_sub(c_dst_x));
+            if max_cw > 0 {
+                for row in 0..c_copy_h {
+                    let src_off = (c_src_y + row) * src_cs + c_src_x;
+                    let dst_off = (c_dst_y + row) * dst_cs + c_dst_x;
+                    if src_off + max_cw <= tile_frame.cb_plane.len()
+                        && dst_off + max_cw <= output.cb_plane.len()
+                    {
+                        output.cb_plane[dst_off..dst_off + max_cw]
+                            .copy_from_slice(&tile_frame.cb_plane[src_off..src_off + max_cw]);
+                        output.cr_plane[dst_off..dst_off + max_cw]
+                            .copy_from_slice(&tile_frame.cr_plane[src_off..src_off + max_cw]);
                     }
                 }
             }
@@ -1469,32 +1775,62 @@ fn decode_iovl(container: &HeifContainer<'_>, iovl_item: &Item, depth: u32) -> R
     Ok(output)
 }
 
+#[inline]
+fn rescale_sample_depth(value: u16, src_bd: u8, dst_bd: u8) -> u16 {
+    if src_bd == dst_bd {
+        return value;
+    }
+    let src_max = (1u64 << src_bd.clamp(1, 16)) - 1;
+    let dst_max = (1u64 << dst_bd.clamp(1, 16)) - 1;
+    let clamped = u64::from(value).min(src_max);
+    ((clamped * dst_max + src_max / 2) / src_max) as u16
+}
+
 fn decode_alpha_plane(
     container: &HeifContainer<'_>,
     alpha_id: u32,
     primary: &DecodedFrame,
+    primary_item: &Item,
+    primary_pre_transform_dims: (u32, u32),
+    limits: &Limits,
 ) -> Option<Vec<u16>> {
     let alpha_item = container.get_item(alpha_id)?;
-    let alpha_data = container.get_item_data(alpha_id)?;
-    let alpha_frame = hevc_decode_item_data(&alpha_item, alpha_data).ok()?;
+    let mut alpha_frame = decode_item(container, &alpha_item, 0, limits).ok()?;
+
+    if alpha_item.transforms.is_empty()
+        && !primary_item.transforms.is_empty()
+        && (alpha_frame.cropped_width(), alpha_frame.cropped_height()) == primary_pre_transform_dims
+    {
+        alpha_frame = apply_transforms(alpha_frame, &primary_item.transforms);
+    }
 
     let pw = primary.cropped_width();
     let ph = primary.cropped_height();
     let aw = alpha_frame.cropped_width();
     let ah = alpha_frame.cropped_height();
-    let total = (pw * ph) as usize;
+    if pw == 0 || ph == 0 || aw == 0 || ah == 0 {
+        return None;
+    }
+    let total = (pw as usize).checked_mul(ph as usize)?;
+    let src_bd = alpha_frame.bit_depth;
+    let dst_bd = primary.bit_depth;
     let mut out = Vec::with_capacity(total);
 
     if aw == pw && ah == ph {
-        let ys = alpha_frame.crop_top;
-        let xs = alpha_frame.crop_left;
-        for y in 0..ph {
-            for x in 0..pw {
-                let idx = ((ys + y) * alpha_frame.width + (xs + x)) as usize;
-                out.push(alpha_frame.y_plane[idx]);
+        let ys = alpha_frame.crop_top as usize;
+        let xs = alpha_frame.crop_left as usize;
+        let stride = alpha_frame.y_stride();
+        for y in 0..ph as usize {
+            let row_off = (ys + y) * stride + xs;
+            for x in 0..pw as usize {
+                let sample = alpha_frame.y_plane.get(row_off + x).copied().unwrap_or(0);
+                out.push(rescale_sample_depth(sample, src_bd, dst_bd));
             }
         }
     } else {
+        let stride = alpha_frame.y_stride();
+        let ox = alpha_frame.crop_left;
+        let oy = alpha_frame.crop_top;
         for dy in 0..ph {
             for dx in 0..pw {
                 let sx = (dx as f64) * (aw as f64 - 1.0) / (pw as f64 - 1.0).max(1.0);
@@ -1505,18 +1841,16 @@ fn decode_alpha_plane(
                 let y1 = (y0 + 1).min(ah - 1);
                 let fx = sx - x0 as f64;
                 let fy = sy - y0 as f64;
-                let s = alpha_frame.width;
-                let ox = alpha_frame.crop_left;
-                let oy = alpha_frame.crop_top;
                 let get = |px: u32, py: u32| -> f64 {
-                    let idx = ((oy + py) * s + (ox + px)) as usize;
+                    let idx = (oy + py) as usize * stride + (ox + px) as usize;
                     alpha_frame.y_plane.get(idx).copied().unwrap_or(0) as f64
                 };
                 let v = get(x0, y0) * (1.0 - fx) * (1.0 - fy)
                     + get(x1, y0) * fx * (1.0 - fy)
                     + get(x0, y1) * (1.0 - fx) * fy
                     + get(x1, y1) * fx * fy;
-                out.push(v.round() as u16);
+                let sample = v.round().clamp(0.0, u16::MAX as f64) as u16;
+                out.push(rescale_sample_depth(sample, src_bd, dst_bd));
             }
         }
     }
@@ -1527,17 +1861,20 @@ fn apply_clean_aperture(frame: DecodedFrame, clap: &CleanAperture) -> DecodedFra
     let mut f = frame;
     let conf_w = f.cropped_width();
     let conf_h = f.cropped_height();
+    if conf_w == 0 || conf_h == 0 {
+        return f;
+    }
     let clean_w = if clap.width_d > 0 {
-        clap.width_n / clap.width_d
+        (clap.width_n / clap.width_d).clamp(1, conf_w)
     } else {
         conf_w
     };
     let clean_h = if clap.height_d > 0 {
-        clap.height_n / clap.height_d
+        (clap.height_n / clap.height_d).clamp(1, conf_h)
     } else {
         conf_h
     };
-    if clean_w >= conf_w && clean_h >= conf_h {
+    if clean_w == conf_w && clean_h == conf_h {
         return f;
     }
     let horiz = if clap.horiz_off_d > 0 {
@@ -1550,14 +1887,26 @@ fn apply_clean_aperture(frame: DecodedFrame, clap: &CleanAperture) -> DecodedFra
     } else {
         0.0
     };
-    let extra_left = ((conf_w as f64 - clean_w as f64) / 2.0 + horiz).round() as u32;
-    let extra_top = ((conf_h as f64 - clean_h as f64) / 2.0 + vert).round() as u32;
-    let extra_right = conf_w.saturating_sub(clean_w).saturating_sub(extra_left);
-    let extra_bottom = conf_h.saturating_sub(clean_h).saturating_sub(extra_top);
-    f.crop_left += extra_left;
-    f.crop_right += extra_right;
-    f.crop_top += extra_top;
-    f.crop_bottom += extra_bottom;
+    let max_crop_x = conf_w - clean_w;
+    let max_crop_y = conf_h - clean_h;
+    let raw_left = ((max_crop_x as f64) / 2.0 + horiz).round();
+    let raw_top = ((max_crop_y as f64) / 2.0 + vert).round();
+    let extra_left = if raw_left.is_finite() {
+        raw_left.clamp(0.0, max_crop_x as f64) as u32
+    } else {
+        0
+    };
+    let extra_top = if raw_top.is_finite() {
+        raw_top.clamp(0.0, max_crop_y as f64) as u32
+    } else {
+        0
+    };
+    let extra_right = max_crop_x - extra_left;
+    let extra_bottom = max_crop_y - extra_top;
+    f.crop_left = f.crop_left.saturating_add(extra_left);
+    f.crop_right = f.crop_right.saturating_add(extra_right);
+    f.crop_top = f.crop_top.saturating_add(extra_top);
+    f.crop_bottom = f.crop_bottom.saturating_add(extra_bottom);
     f
 }
 
@@ -1569,9 +1918,11 @@ fn transformed_dimensions(mut width: u32, mut height: u32, transforms: &[Transfo
     for transform in transforms {
         match transform {
             Transform::CleanAperture(clap) => {
-                if clap.width_d != 0 && clap.height_d != 0 {
-                    width = clap.width_n / clap.width_d;
-                    height = clap.height_n / clap.height_d;
+                if clap.width_d != 0 && width > 0 {
+                    width = (clap.width_n / clap.width_d).clamp(1, width);
+                }
+                if clap.height_d != 0 && height > 0 {
+                    height = (clap.height_n / clap.height_d).clamp(1, height);
                 }
             }
             Transform::Rotation(rotation) if matches!(rotation.angle, 90 | 270) => {
@@ -1608,8 +1959,7 @@ pub fn get_heic_image_info(data: &[u8]) -> Result<HeicImageInfo, DecodeError> {
     let has_thumbnail = !container.find_thumbnails(primary.id).is_empty();
 
     if let Some(ref cfg) = primary.hevc_config {
-        let bhd_cfg = cfg.to_bhd();
-        if let Ok(info) = hevc::get_info_from_config(&bhd_cfg) {
+        if let Ok(info) = hevc::get_info_from_config(&cfg.decoder_config) {
             let (width, height) =
                 transformed_dimensions(info.width, info.height, &primary.transforms);
             return Ok(HeicImageInfo {
@@ -1629,7 +1979,7 @@ pub fn get_heic_image_info(data: &[u8]) -> Result<HeicImageInfo, DecodeError> {
     if primary.kind != ItemKind::Hvc1 {
         if let Some((w, h)) = primary.dimensions {
             let (width, height) = transformed_dimensions(w, h, &primary.transforms);
-            let (bit_depth, chroma_format) = tile_format_from_dimg(&container, primary.id);
+            let (bit_depth, chroma_format) = tile_format_from_dimg(&container, primary.id, 0);
             return Ok(HeicImageInfo {
                 width,
                 height,
@@ -1647,22 +1997,25 @@ pub fn get_heic_image_info(data: &[u8]) -> Result<HeicImageInfo, DecodeError> {
     let image_data = container
         .get_item_data(primary.id)
         .ok_or_else(|| invalid_data("missing image data"))?;
-    let hevc_info = hevc::get_info(image_data).map_err(DecodeError::HevcDecode)?;
-    let (width, height) =
-        transformed_dimensions(hevc_info.width, hevc_info.height, &primary.transforms);
+    let (raw_w, raw_h, bit_depth, chroma_format) =
+        parse_raw_hevc_sps_info(&image_data).map_err(DecodeError::HevcDecode)?;
+    let (width, height) = transformed_dimensions(raw_w, raw_h, &primary.transforms);
     Ok(HeicImageInfo {
         width,
         height,
         has_alpha,
-        bit_depth: 8,
-        chroma_format: 1,
+        bit_depth,
+        chroma_format,
         has_exif,
         has_xmp,
         has_thumbnail,
     })
 }
 
-fn tile_format_from_dimg(container: &HeifContainer<'_>, from_id: u32) -> (u8, u8) {
+fn tile_format_from_dimg(container: &HeifContainer<'_>, from_id: u32, depth: u32) -> (u8, u8) {
+    if depth > 4 {
+        return (8, 1);
+    }
     for r in &container.item_references {
         if r.reference_type == FourCC::DIMG && r.from_item_id == from_id {
             if let Some(&tile_id) = r.to_item_ids.first() {
@@ -1670,6 +2023,7 @@ fn tile_format_from_dimg(container: &HeifContainer<'_>, from_id: u32) -> (u8, u8
                     if let Some(ref cfg) = tile.hevc_config {
                         return (cfg.bit_depth_luma_minus8 + 8, cfg.chroma_format);
                     }
+                    return tile_format_from_dimg(container, tile_id, depth + 1);
                 }
             }
         }
@@ -1683,7 +2037,9 @@ pub fn decode_heic_to_frame(data: &[u8]) -> Result<DecodedFrame, DecodeError> {
     let primary = container
         .primary_item()
         .ok_or_else(|| invalid_data("no primary image"))?;
-    let mut frame = decode_item(&container, &primary, 0)?;
+    let raw_primary = decode_item_raw(&container, &primary, 0, &DEFAULT_HEIC_LIMITS)?;
+    let pre_transform_dims = (raw_primary.cropped_width(), raw_primary.cropped_height());
+    let mut frame = apply_transforms(raw_primary, &primary.transforms);
 
     // Decode alpha
     let alpha_id = container
@@ -1697,7 +2053,14 @@ pub fn decode_heic_to_frame(data: &[u8]) -> Result<DecodedFrame, DecodeError> {
                 .copied()
         });
     if let Some(aid) = alpha_id {
-        if let Some(alpha) = decode_alpha_plane(&container, aid, &frame) {
+        if let Some(alpha) = decode_alpha_plane(
+            &container,
+            aid,
+            &frame,
+            &primary,
+            pre_transform_dims,
+            &DEFAULT_HEIC_LIMITS,
+        ) {
             frame.alpha_plane = Some(alpha);
         }
     }
@@ -1706,7 +2069,8 @@ pub fn decode_heic_to_frame(data: &[u8]) -> Result<DecodedFrame, DecodeError> {
 
 /// Decode a HEIC/HEIF file to interleaved pixel data.
 pub fn decode_heic(data: &[u8], layout: PixelLayout) -> Result<DecodeOutput, DecodeError> {
-    let frame = decode_heic_to_frame(data)?;
+    let mut frame = decode_heic_to_frame(data)?;
+    frame.release_filter_scratch();
     let width = frame.cropped_width();
     let height = frame.cropped_height();
     let pixels = match layout {
@@ -1742,7 +2106,8 @@ pub fn decode_heic_thumbnail(
     let thumb_item = container
         .get_item(thumb_id)
         .ok_or_else(|| invalid_data("thumbnail item not found"))?;
-    let frame = decode_item(&container, &thumb_item, 0)?;
+    let mut frame = decode_item(&container, &thumb_item, 0, &DEFAULT_HEIC_LIMITS)?;
+    frame.release_filter_scratch();
     let width = frame.cropped_width();
     let height = frame.cropped_height();
     let pixels = match layout {

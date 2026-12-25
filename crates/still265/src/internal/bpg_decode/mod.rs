@@ -245,7 +245,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    fn check_dimensions(&self, width: u32, height: u32) -> Result<(), DecodeError> {
+    pub(crate) fn check_dimensions(&self, width: u32, height: u32) -> Result<(), DecodeError> {
         if self.max_width.is_some_and(|max| u64::from(width) > max) {
             return Err(DecodeError::LimitExceeded("image width exceeds limit"));
         }
@@ -261,7 +261,7 @@ impl Limits {
         Ok(())
     }
 
-    fn check_memory(&self, bytes: u64) -> Result<(), DecodeError> {
+    pub(crate) fn check_memory(&self, bytes: u64) -> Result<(), DecodeError> {
         if self.max_memory_bytes.is_some_and(|max| bytes > max) {
             return Err(DecodeError::LimitExceeded("estimated memory exceeds limit"));
         }
@@ -370,7 +370,8 @@ impl<'a> DecodeRequest<'a> {
     }
 
     pub fn decode(self) -> Result<DecodeOutput, DecodeError> {
-        let frame = decode_to_frame_inner(self.data, self.limits)?;
+        let mut frame = decode_to_frame_inner(self.data, self.limits)?;
+        frame.release_filter_scratch();
         let width = frame.cropped_width();
         let height = frame.cropped_height();
         if let Some(limits) = self.limits {
@@ -396,15 +397,32 @@ impl<'a> DecodeRequest<'a> {
 
     pub fn decode_into(self, output: &mut [u8]) -> Result<ImageInfo, DecodeError> {
         let info = ImageInfo::from_bytes(self.data)?;
-        let decoded = self.decode()?;
-        let required = decoded.data.len();
+        let mut frame = decode_to_frame_inner(self.data, self.limits)?;
+        frame.release_filter_scratch();
+        let width = frame.cropped_width();
+        let height = frame.cropped_height();
+        let bpp = self.layout.bytes_per_pixel();
+        if let Some(limits) = self.limits {
+            limits.check_dimensions(width, height)?;
+            limits.check_memory(u64::from(width) * u64::from(height) * bpp as u64)?;
+        }
+        let required = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(bpp))
+            .ok_or(DecodeError::LimitExceeded("output buffer size overflow"))?;
         if output.len() < required {
             return Err(DecodeError::BufferTooSmall {
                 required,
                 actual: output.len(),
             });
         }
-        output[..required].copy_from_slice(&decoded.data);
+        let dst = &mut output[..required];
+        match self.layout {
+            PixelLayout::Rgb8 => frame.write_rgb_into(dst),
+            PixelLayout::Rgba8 => frame.write_rgba_into(dst),
+            PixelLayout::Bgr8 => frame.write_bgr_into(dst),
+            PixelLayout::Bgra8 => frame.write_bgra_into(dst),
+        };
         Ok(info)
     }
 

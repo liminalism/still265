@@ -164,8 +164,6 @@ pub struct CabacDecoder<'a> {
     value: u32,
     /// Bits needed before next byte read (negative means bits available)
     bits_needed: i32,
-    /// Bin counter for debug tracing
-    bin_counter: u32,
 }
 
 #[allow(dead_code)]
@@ -198,7 +196,6 @@ impl<'a> CabacDecoder<'a> {
             range: 510,
             value: 0,
             bits_needed: 8,
-            bin_counter: 0,
         };
 
         // Initialize value (matching libde265 exactly)
@@ -258,8 +255,8 @@ impl<'a> CabacDecoder<'a> {
     }
 
     /// Decode a single bin using context model
+    #[inline(always)]
     pub fn decode_bin(&mut self, ctx: &mut ContextModel) -> Result<u8> {
-        self.bin_counter += 1;
         let q_range_idx = (self.range >> 6) & 3;
         let lps_range = LPS_TABLE[ctx.state as usize][q_range_idx as usize] as u32;
 
@@ -270,11 +267,23 @@ impl<'a> CabacDecoder<'a> {
 
         let bin_val;
         if self.value < scaled_range {
-            // MPS path
+            // MPS path: self.range >= 128 here, so at most 1 bit of renorm.
             bin_val = ctx.mps;
             ctx.state = STATE_TRANS_MPS[ctx.state as usize];
+            if self.range < 256 {
+                self.range <<= 1;
+                self.value <<= 1;
+                self.bits_needed += 1;
+                if self.bits_needed >= 0 {
+                    self.bits_needed = -8;
+                    if self.byte_pos < self.data.len() {
+                        self.value |= self.data[self.byte_pos] as u32;
+                        self.byte_pos += 1;
+                    }
+                }
+            }
         } else {
-            // LPS path
+            // LPS path: lps_range is always < 256, so always renormalize.
             bin_val = 1 - ctx.mps;
             self.value -= scaled_range;
             self.range = lps_range;
@@ -283,27 +292,23 @@ impl<'a> CabacDecoder<'a> {
                 ctx.mps = 1 - ctx.mps;
             }
             ctx.state = STATE_TRANS_LPS[ctx.state as usize];
+            self.renormalize_lps();
         }
-
-        // Renormalize
-        self.renormalize()?;
 
         Ok(bin_val)
     }
 
     /// Decode a bypass bin (equal probability) - libde265 compatible
+    #[inline(always)]
     pub fn decode_bypass(&mut self) -> Result<u8> {
-        self.bin_counter += 1;
         self.value <<= 1;
         self.bits_needed += 1;
 
         if self.bits_needed >= 0 {
+            self.bits_needed = -8;
             if self.byte_pos < self.data.len() {
-                self.bits_needed = -8;
                 self.value |= self.data[self.byte_pos] as u32;
                 self.byte_pos += 1;
-            } else {
-                self.bits_needed = -8;
             }
         }
 
@@ -317,6 +322,7 @@ impl<'a> CabacDecoder<'a> {
     }
 
     /// Decode multiple bypass bins
+    #[inline]
     pub fn decode_bypass_bits(&mut self, n: u8) -> Result<u32> {
         let mut result = 0u32;
         for _ in 0..n {
@@ -357,15 +363,34 @@ impl<'a> CabacDecoder<'a> {
         }
     }
 
-    /// Renormalize the decoder state
-    fn renormalize(&mut self) -> Result<()> {
-        while self.range < 256 {
-            self.range <<= 1;
-            // Shift value and read more bits
-            self.read_bit()?;
+    /// Fast multi-bit renormalization using `leading_zeros` (exact for all `range` in `1..256`).
+    /// Since `bits_needed` is in `-8..=-1` and `num_bits` is in `1..=7`, at most one byte
+    /// refill can occur.
+    #[inline(always)]
+    fn renormalize_lps(&mut self) {
+        debug_assert!(self.range > 0 && self.range < 256);
+        let num_bits = (self.range.leading_zeros() - 23) as i32;
+        self.range <<= num_bits;
+        self.value <<= num_bits;
+        let new_bn = self.bits_needed + num_bits;
+        if new_bn >= 0 {
+            if self.byte_pos < self.data.len() {
+                self.value |= (self.data[self.byte_pos] as u32) << new_bn;
+                self.byte_pos += 1;
+            }
+            self.bits_needed = new_bn - 8;
+        } else {
+            self.bits_needed = new_bn;
         }
-        // Invariant: after renormalization, range >= 256
         debug_assert!(self.range >= 256, "range {} < 256 after renorm", self.range);
+    }
+
+    /// Renormalize the decoder state
+    #[inline(always)]
+    fn renormalize(&mut self) -> Result<()> {
+        if self.range < 256 {
+            self.renormalize_lps();
+        }
         Ok(())
     }
 

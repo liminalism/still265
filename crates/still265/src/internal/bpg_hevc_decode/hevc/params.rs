@@ -386,6 +386,10 @@ pub struct Pps {
     pub log2_parallel_merge_level_minus2: u8,
     /// Slice segment header extension present flag
     pub slice_segment_header_extension_present_flag: bool,
+    /// Range-extension `log2_sao_offset_scale_luma` (H.265 7.4.3.3.2; default 0).
+    pub(crate) log2_sao_offset_scale_luma: u8,
+    /// Range-extension `log2_sao_offset_scale_chroma` (H.265 7.4.3.3.2; default 0).
+    pub(crate) log2_sao_offset_scale_chroma: u8,
 }
 
 /// Tile configuration
@@ -679,18 +683,48 @@ pub fn parse_pps(data: &[u8]) -> Result<Pps> {
     let entropy_coding_sync_enabled_flag = reader.read_bit()? != 0;
 
     let tile_info = if tiles_enabled_flag {
-        let num_tile_columns_minus1 = reader.read_ue()? as u16;
-        let num_tile_rows_minus1 = reader.read_ue()? as u16;
+        let num_tile_columns_minus1_raw = reader.read_ue()?;
+        let num_tile_rows_minus1_raw = reader.read_ue()?;
+        let num_tile_columns_minus1 = u16::try_from(num_tile_columns_minus1_raw).map_err(|_| {
+            HevcError::InvalidParameterSet {
+                kind: "PPS",
+                msg: "num_tile_columns_minus1 overflow".to_string(),
+            }
+        })?;
+        let num_tile_rows_minus1 = u16::try_from(num_tile_rows_minus1_raw).map_err(|_| {
+            HevcError::InvalidParameterSet {
+                kind: "PPS",
+                msg: "num_tile_rows_minus1 overflow".to_string(),
+            }
+        })?;
         let uniform_spacing_flag = reader.read_bit()? != 0;
 
         let (column_widths, row_heights) = if !uniform_spacing_flag {
-            let mut cols = Vec::with_capacity(num_tile_columns_minus1 as usize);
-            let mut rows = Vec::with_capacity(num_tile_rows_minus1 as usize);
+            let mut cols = Vec::with_capacity((num_tile_columns_minus1 as usize).min(256));
+            let mut rows = Vec::with_capacity((num_tile_rows_minus1 as usize).min(256));
+            // Per H.265 7.3.2.3.1, bitstream codes column_width_minus1[i] and
+            // row_height_minus1[i]; store actual CTB counts (+1) in TileInfo.
             for _ in 0..num_tile_columns_minus1 {
-                cols.push(reader.read_ue()? as u16);
+                let w = reader
+                    .read_ue()?
+                    .checked_add(1)
+                    .and_then(|v| u16::try_from(v).ok())
+                    .ok_or_else(|| HevcError::InvalidParameterSet {
+                        kind: "PPS",
+                        msg: "tile column_width_minus1 overflow".to_string(),
+                    })?;
+                cols.push(w);
             }
             for _ in 0..num_tile_rows_minus1 {
-                rows.push(reader.read_ue()? as u16);
+                let h = reader
+                    .read_ue()?
+                    .checked_add(1)
+                    .and_then(|v| u16::try_from(v).ok())
+                    .ok_or_else(|| HevcError::InvalidParameterSet {
+                        kind: "PPS",
+                        msg: "tile row_height_minus1 overflow".to_string(),
+                    })?;
+                rows.push(h);
             }
             (cols, rows)
         } else {
@@ -743,6 +777,46 @@ pub fn parse_pps(data: &[u8]) -> Result<Pps> {
     let log2_parallel_merge_level_minus2 = reader.read_ue()? as u8;
     let slice_segment_header_extension_present_flag = reader.read_bit()? != 0;
 
+    let mut log2_sao_offset_scale_luma = 0u8;
+    let mut log2_sao_offset_scale_chroma = 0u8;
+    // Parse optional pps_extension_present_flag + pps_range_extension().
+    // Note: minimal synthetic PPS units without pps_extension_present_flag may
+    // immediately follow with rbsp_trailing_bits (leading 1-bit + zero-pad), so
+    // treat trailing-bit EOF cleanly as "no range extension" (default 0, 0).
+    let parsed_sao_scale = (|| -> Option<(u8, u8)> {
+        if reader.read_bit().ok()? == 0 {
+            return None;
+        }
+        let pps_range_ext = reader.read_bit().ok()? != 0;
+        let _pps_multilayer_ext = reader.read_bit().ok()?;
+        let _pps_3d_ext = reader.read_bit().ok()?;
+        let _pps_scc_ext = reader.read_bit().ok()?;
+        let _pps_ext_4bits = reader.read_bits(4).ok()?;
+        if !pps_range_ext {
+            return None;
+        }
+        if transform_skip_enabled_flag {
+            let _log2_max_ts_minus2 = reader.read_ue().ok()?;
+        }
+        let _cross_comp_pred = reader.read_bit().ok()?;
+        let chroma_qp_offset_list_enabled = reader.read_bit().ok()? != 0;
+        if chroma_qp_offset_list_enabled {
+            let _diff_cu_chroma_qp_offset_depth = reader.read_ue().ok()?;
+            let list_len_minus1 = reader.read_ue().ok()?.min(5);
+            for _ in 0..=list_len_minus1 {
+                let _cb_off = reader.read_se().ok()?;
+                let _cr_off = reader.read_se().ok()?;
+            }
+        }
+        let luma = reader.read_ue().ok()?.min(6) as u8;
+        let chroma = reader.read_ue().ok()?.min(6) as u8;
+        Some((luma, chroma))
+    })();
+    if let Some((luma, chroma)) = parsed_sao_scale {
+        log2_sao_offset_scale_luma = luma;
+        log2_sao_offset_scale_chroma = chroma;
+    }
+
     Ok(Pps {
         pps_id,
         sps_id,
@@ -778,6 +852,8 @@ pub fn parse_pps(data: &[u8]) -> Result<Pps> {
         lists_modification_present_flag,
         log2_parallel_merge_level_minus2,
         slice_segment_header_extension_present_flag,
+        log2_sao_offset_scale_luma,
+        log2_sao_offset_scale_chroma,
     })
 }
 

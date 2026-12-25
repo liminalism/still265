@@ -199,6 +199,19 @@ impl CoeffBuffer {
     }
 }
 
+/// Metadata returned by [`decode_residual_into`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResidualDecodeInfo {
+    /// Number of non-zero coefficients decoded.
+    pub num_nonzero: u16,
+    /// Last significant coefficient X coordinate (in TU raster coords).
+    pub last_x: u32,
+    /// Last significant coefficient Y coordinate (in TU raster coords).
+    pub last_y: u32,
+    /// Whether `transform_skip_flag` was set for this TU.
+    pub transform_skip: bool,
+}
+
 /// Decode residual coefficients for a transform unit
 /// Debug counter to identify specific TU calls
 pub static DEBUG_RESIDUAL_COUNTER: core::sync::atomic::AtomicU32 =
@@ -214,14 +227,58 @@ pub fn decode_residual(
     sign_data_hiding_enabled: bool,
     cu_transquant_bypass: bool,
     transform_skip_enabled: bool,
+    x0: u32,
+    y0: u32,
+) -> Result<(CoeffBuffer, bool)> {
+    let mut buffer = CoeffBuffer::new(log2_size);
+    let info = decode_residual_into(
+        cabac,
+        ctx,
+        log2_size,
+        c_idx,
+        scan_order,
+        sign_data_hiding_enabled,
+        cu_transquant_bypass,
+        transform_skip_enabled,
+        x0,
+        y0,
+        &mut buffer.coeffs,
+        true,
+    )?;
+    buffer.num_nonzero = info.num_nonzero;
+    Ok((buffer, info.transform_skip))
+}
+
+/// Decode residual coefficients directly into a caller-provided scratch buffer
+/// (`coeffs` must have length >= `1 << (2 * log2_size)`).
+///
+/// When `already_zeroed` is false, this zeroes only `coeffs[..num_coeffs]`
+/// (skipping the rest of the 2 KiB buffer), and when the TU is DC-only
+/// (`last_x == 0 && last_y == 0`), it writes only `coeffs[0]` without zeroing
+/// `coeffs[1..num_coeffs]` so callers taking the DC-only fast path avoid even
+/// the memset.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_residual_into(
+    cabac: &mut CabacDecoder<'_>,
+    ctx: &mut [ContextModel],
+    log2_size: u8,
+    c_idx: u8, // 0=Y, 1=Cb, 2=Cr
+    scan_order: ScanOrder,
+    sign_data_hiding_enabled: bool,
+    cu_transquant_bypass: bool,
+    transform_skip_enabled: bool,
     _x0: u32,
     _y0: u32,
-) -> Result<(CoeffBuffer, bool)> {
-    DEBUG_RESIDUAL_COUNTER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    coeffs: &mut [i16],
+    already_zeroed: bool,
+) -> Result<ResidualDecodeInfo> {
+    if crate::internal::bpg_hevc_decode::hevc::ctu::SE_TRACE_LIMIT > 0 {
+        DEBUG_RESIDUAL_COUNTER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
 
     // SE trace for differential testing against libde265
     #[cfg(feature = "std")]
-    {
+    if crate::internal::bpg_hevc_decode::hevc::ctu::SE_TRACE_LIMIT > 0 {
         let se_num = crate::internal::bpg_hevc_decode::hevc::ctu::SE_COUNTER
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         #[allow(clippy::absurd_extreme_comparisons)]
@@ -242,8 +299,9 @@ pub fn decode_residual(
     let rc_trace = false;
     let rcp = "RCX";
 
-    let mut buffer = CoeffBuffer::new(log2_size);
     let size = 1u32 << log2_size;
+    let size_usize = size as usize;
+    let num_coeffs = size_usize * size_usize;
 
     // Decode transform_skip_flag (H.265 7.3.8.11)
     // Per spec: if transform_skip_enabled_flag && !cu_transquant_bypass_flag
@@ -293,6 +351,11 @@ pub fn decode_residual(
         return Err(HevcError::InvalidBitstream("invalid last coeff position"));
     }
 
+    let dc_only = last_x == 0 && last_y == 0;
+    if !already_zeroed && !dc_only {
+        coeffs[..num_coeffs].fill(0);
+    }
+
     // Get scan tables
     let scan_sub = get_scan_sub_block(log2_size, scan_order);
     let scan_pos = get_scan_4x4(scan_order);
@@ -304,16 +367,17 @@ pub fn decode_residual(
         ScanOrder::Vertical => 2,
     };
 
-    // Find last sub-block
+    // Find last sub-block and last position within sub-block in O(1)
     let sb_width = (size / 4) as usize;
     let last_sb_x = last_x / 4;
     let last_sb_y = last_y / 4;
-    let last_sb_idx = find_scan_pos(scan_sub, last_sb_x, last_sb_y, sb_width as u32);
+    let last_sb_idx = find_scan_pos_sub(log2_size, scan_order, last_sb_x, last_sb_y);
 
-    // Find last position within sub-block
     let local_x = (last_x % 4) as u8;
     let local_y = (last_y % 4) as u8;
-    let last_pos_in_sb = find_scan_pos_4x4(scan_pos, local_x, local_y);
+    let last_pos_in_sb = find_scan_pos_4x4(scan_order, local_x, local_y);
+
+    let mut num_nonzero = 0u16;
 
     if rc_trace {
         rc_eprintln!(
@@ -722,15 +786,19 @@ pub fn decode_residual(
         }
 
         // Store coefficients in buffer
+        let track_large = debug::tracker_active();
         for (n, &(px, py)) in scan_pos.iter().enumerate() {
             if coeff_flags[n] {
                 let x = sb_x as usize * 4 + px as usize;
                 let y = sb_y as usize * 4 + py as usize;
-
-                buffer.set(x, y, coeff_values[n]);
+                let val = coeff_values[n];
+                coeffs[y * size_usize + x] = val;
+                if val != 0 {
+                    num_nonzero = num_nonzero.saturating_add(1);
+                }
 
                 // Track large coefficients (indicates CABAC desync)
-                if coeff_values[n].abs() > 500 {
+                if track_large && val.abs() > 500 {
                     let (byte_pos, _, _) = cabac.get_position();
                     debug::track_large_coeff(byte_pos);
                 }
@@ -746,110 +814,128 @@ pub fn decode_residual(
         let (byte_pos, _, _) = cabac.get_position();
         rc_eprintln!("{rcp}_END range={} byte={}", range, byte_pos);
     }
-    Ok((buffer, transform_skip))
+    Ok(ResidualDecodeInfo {
+        num_nonzero,
+        last_x,
+        last_y,
+        transform_skip,
+    })
 }
+
+/// Compile-time inversion of a scan order table: maps `(y * W + x) -> scan_idx`.
+const fn invert_scan<const N: usize, const W: usize>(scan: &[(u8, u8); N]) -> [u8; N] {
+    let mut inv = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        let (x, y) = scan[i];
+        inv[y as usize * W + x as usize] = i as u8;
+        i += 1;
+    }
+    inv
+}
+
+static INV_SCAN_4X4_DIAG: [u8; 16] = invert_scan::<16, 4>(&SCAN_ORDER_4X4_DIAG);
+static INV_SCAN_4X4_HORIZ: [u8; 16] = invert_scan::<16, 4>(&SCAN_ORDER_4X4_HORIZ);
+static INV_SCAN_4X4_VERT: [u8; 16] = invert_scan::<16, 4>(&SCAN_ORDER_4X4_VERT);
+
+static SCAN_1X1: [(u8, u8); 1] = [(0, 0)];
+static SCAN_2X2_DIAG: [(u8, u8); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
+// Per libde265 init_scan_h: (0,0),(1,0),(0,1),(1,1) — row by row
+static SCAN_2X2_HORIZ: [(u8, u8); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
+// Per libde265 init_scan_d(blkSize=4): verified against C++ trace
+static SCAN_4X4_DIAG: [(u8, u8); 16] = [
+    (0, 0),
+    (0, 1),
+    (1, 0),
+    (0, 2),
+    (1, 1),
+    (2, 0),
+    (0, 3),
+    (1, 2),
+    (2, 1),
+    (3, 0),
+    (1, 3),
+    (2, 2),
+    (3, 1),
+    (2, 3),
+    (3, 2),
+    (3, 3),
+];
+// Per libde265 init_scan_d(blkSize=8): verified against C++ trace
+static SCAN_8X8_DIAG: [(u8, u8); 64] = [
+    (0, 0),
+    (0, 1),
+    (1, 0),
+    (0, 2),
+    (1, 1),
+    (2, 0),
+    (0, 3),
+    (1, 2),
+    (2, 1),
+    (3, 0),
+    (0, 4),
+    (1, 3),
+    (2, 2),
+    (3, 1),
+    (4, 0),
+    (0, 5),
+    (1, 4),
+    (2, 3),
+    (3, 2),
+    (4, 1),
+    (5, 0),
+    (0, 6),
+    (1, 5),
+    (2, 4),
+    (3, 3),
+    (4, 2),
+    (5, 1),
+    (6, 0),
+    (0, 7),
+    (1, 6),
+    (2, 5),
+    (3, 4),
+    (4, 3),
+    (5, 2),
+    (6, 1),
+    (7, 0),
+    (1, 7),
+    (2, 6),
+    (3, 5),
+    (4, 4),
+    (5, 3),
+    (6, 2),
+    (7, 1),
+    (2, 7),
+    (3, 6),
+    (4, 5),
+    (5, 4),
+    (6, 3),
+    (7, 2),
+    (3, 7),
+    (4, 6),
+    (5, 5),
+    (6, 4),
+    (7, 3),
+    (4, 7),
+    (5, 6),
+    (6, 5),
+    (7, 4),
+    (5, 7),
+    (6, 6),
+    (7, 5),
+    (6, 7),
+    (7, 6),
+    (7, 7),
+];
+
+static INV_SCAN_2X2_DIAG: [u8; 4] = invert_scan::<4, 2>(&SCAN_2X2_DIAG);
+static INV_SCAN_2X2_HORIZ: [u8; 4] = invert_scan::<4, 2>(&SCAN_2X2_HORIZ);
+static INV_SCAN_8X8_DIAG: [u8; 64] = invert_scan::<64, 8>(&SCAN_8X8_DIAG);
 
 /// Get sub-block scan order
 /// For TU of size 2^log2_size, sub-blocks are arranged in a grid of size 2^(log2_size-2)
-/// This function returns the diagonal scan order for sub-blocks
 fn get_scan_sub_block(log2_size: u8, order: ScanOrder) -> &'static [(u8, u8)] {
-    // Sub-block scan tables
-    // Note: The order here must match how coefficients are accessed in the decoder
-    static SCAN_1X1: [(u8, u8); 1] = [(0, 0)];
-    static SCAN_2X2_DIAG: [(u8, u8); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
-    // Per libde265 init_scan_h: (0,0),(1,0),(0,1),(1,1) — row by row
-    static SCAN_2X2_HORIZ: [(u8, u8); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
-    // Per libde265 init_scan_v: (0,0),(0,1),(1,0),(1,1) — column by column
-    // Note: 2x2 diagonal and vertical are identical
-    #[allow(dead_code)]
-    static SCAN_2X2_VERT: [(u8, u8); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
-    // Per libde265 init_scan_d(blkSize=4): verified against C++ trace
-    static SCAN_4X4_DIAG: [(u8, u8); 16] = [
-        (0, 0),
-        (0, 1),
-        (1, 0),
-        (0, 2),
-        (1, 1),
-        (2, 0),
-        (0, 3),
-        (1, 2),
-        (2, 1),
-        (3, 0),
-        (1, 3),
-        (2, 2),
-        (3, 1),
-        (2, 3),
-        (3, 2),
-        (3, 3),
-    ];
-    // Per libde265 init_scan_d(blkSize=8): verified against C++ trace
-    static SCAN_8X8_DIAG: [(u8, u8); 64] = [
-        (0, 0),
-        (0, 1),
-        (1, 0),
-        (0, 2),
-        (1, 1),
-        (2, 0),
-        (0, 3),
-        (1, 2),
-        (2, 1),
-        (3, 0),
-        (0, 4),
-        (1, 3),
-        (2, 2),
-        (3, 1),
-        (4, 0),
-        (0, 5),
-        (1, 4),
-        (2, 3),
-        (3, 2),
-        (4, 1),
-        (5, 0),
-        (0, 6),
-        (1, 5),
-        (2, 4),
-        (3, 3),
-        (4, 2),
-        (5, 1),
-        (6, 0),
-        (0, 7),
-        (1, 6),
-        (2, 5),
-        (3, 4),
-        (4, 3),
-        (5, 2),
-        (6, 1),
-        (7, 0),
-        (1, 7),
-        (2, 6),
-        (3, 5),
-        (4, 4),
-        (5, 3),
-        (6, 2),
-        (7, 1),
-        (2, 7),
-        (3, 6),
-        (4, 5),
-        (5, 4),
-        (6, 3),
-        (7, 2),
-        (3, 7),
-        (4, 6),
-        (5, 5),
-        (6, 4),
-        (7, 3),
-        (4, 7),
-        (5, 6),
-        (6, 5),
-        (7, 4),
-        (5, 7),
-        (6, 6),
-        (7, 5),
-        (6, 7),
-        (7, 6),
-        (7, 7),
-    ];
-
     match log2_size {
         2 => &SCAN_1X1,
         3 => match order {
@@ -863,24 +949,33 @@ fn get_scan_sub_block(log2_size: u8, order: ScanOrder) -> &'static [(u8, u8)] {
     }
 }
 
-/// Find position in scan order
-fn find_scan_pos(scan: &[(u8, u8)], x: u32, y: u32, _width: u32) -> u32 {
-    for (i, &(sx, sy)) in scan.iter().enumerate() {
-        if sx as u32 == x && sy as u32 == y {
-            return i as u32;
+/// O(1) lookup of sub-block scan index from `(x, y)` coordinates.
+#[inline(always)]
+fn find_scan_pos_sub(log2_size: u8, order: ScanOrder, x: u32, y: u32) -> u32 {
+    match log2_size {
+        2 => 0,
+        3 => {
+            let idx = (y as usize) * 2 + x as usize;
+            match order {
+                ScanOrder::Horizontal => INV_SCAN_2X2_HORIZ[idx] as u32,
+                _ => INV_SCAN_2X2_DIAG[idx] as u32,
+            }
         }
+        4 => INV_SCAN_4X4_DIAG[(y as usize) * 4 + x as usize] as u32,
+        5 => INV_SCAN_8X8_DIAG[(y as usize) * 8 + x as usize] as u32,
+        _ => 0,
     }
-    0
 }
 
-/// Find position in 4x4 scan order
-fn find_scan_pos_4x4(scan: &[(u8, u8); 16], x: u8, y: u8) -> u8 {
-    for (i, &(sx, sy)) in scan.iter().enumerate() {
-        if sx == x && sy == y {
-            return i as u8;
-        }
+/// O(1) lookup of 4x4 scan index from `(x, y)` coordinates.
+#[inline(always)]
+fn find_scan_pos_4x4(order: ScanOrder, x: u8, y: u8) -> u8 {
+    let idx = (y as usize) * 4 + x as usize;
+    match order {
+        ScanOrder::Diagonal => INV_SCAN_4X4_DIAG[idx],
+        ScanOrder::Horizontal => INV_SCAN_4X4_HORIZ[idx],
+        ScanOrder::Vertical => INV_SCAN_4X4_VERT[idx],
     }
-    0
 }
 
 /// Decode last significant coefficient position

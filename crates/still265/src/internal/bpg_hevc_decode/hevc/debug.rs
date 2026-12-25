@@ -425,6 +425,15 @@ impl CabacTracker {
     }
 }
 
+/// Fast gate so release decoding never touches the global tracker Mutex.
+static TRACKER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Fast inactive-path check for the CABAC tracker (one relaxed atomic load).
+#[inline]
+pub fn tracker_active() -> bool {
+    TRACKER_ACTIVE.load(Ordering::Relaxed)
+}
+
 /// Global tracker instance
 #[cfg(feature = "std")]
 static TRACKER: std::sync::Mutex<Option<CabacTracker>> = std::sync::Mutex::new(None);
@@ -433,11 +442,16 @@ static TRACKER: std::sync::Mutex<Option<CabacTracker>> = std::sync::Mutex::new(N
 #[cfg(feature = "std")]
 pub fn init_tracker() {
     *TRACKER.lock().unwrap() = Some(CabacTracker::new());
+    TRACKER_ACTIVE.store(true, Ordering::Relaxed);
 }
 
 /// Record CTU start in global tracker
 #[cfg(feature = "std")]
+#[inline]
 pub fn track_ctu_start(ctu_idx: u32, byte_pos: usize) {
+    if !TRACKER_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(tracker) = TRACKER.lock().unwrap().as_mut() {
         tracker.record_ctu_start(ctu_idx, byte_pos);
     }
@@ -445,7 +459,11 @@ pub fn track_ctu_start(ctu_idx: u32, byte_pos: usize) {
 
 /// Record large coefficient in global tracker
 #[cfg(feature = "std")]
+#[inline]
 pub fn track_large_coeff(byte_pos: usize) {
+    if !TRACKER_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(tracker) = TRACKER.lock().unwrap().as_mut() {
         tracker.record_large_coeff(byte_pos);
     }
@@ -454,6 +472,9 @@ pub fn track_large_coeff(byte_pos: usize) {
 /// Print tracker summary
 #[cfg(feature = "std")]
 pub fn print_tracker_summary() {
+    if !TRACKER_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(tracker) = TRACKER.lock().unwrap().as_ref() {
         tracker.print_summary();
     }

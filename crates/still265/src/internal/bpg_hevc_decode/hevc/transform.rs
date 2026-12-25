@@ -8,10 +8,13 @@
 
 // Transform and inverse quantization for HEVC
 use super::transform_simd::{
-    dequantize_scalar, idct8_scalar, idct16_scalar, idct32_scalar, idst4_scalar,
+    add_residual_block_scalar, dequantize_scalar, idct8_scalar, idct16_scalar, idct32_scalar,
+    idst4_scalar,
 };
 #[cfg(target_arch = "x86_64")]
-use super::transform_simd::{dequantize_v3, idct8_v3, idct16_v3, idct32_v3, idst4_v3};
+use super::transform_simd::{
+    add_residual_block_v3, dequantize_v3, idct8_v3, idct16_v3, idct32_v3, idst4_v3,
+};
 use archmage::incant;
 
 /// Maximum number of coefficients (32x32 transform)
@@ -708,6 +711,75 @@ pub fn dequantize_scaled(coeffs: &mut [i16], params: DequantParams, scaling_matr
             *coef = value.clamp(-32768, 32767) as i16;
         }
     }
+}
+
+/// Compute the uniform residual sample for a DC-only DCT block
+/// (`last_x == 0 && last_y == 0` and NOT 4x4 intra luma DST).
+/// Bit-exact with `idct4`/`idct8`/`idct16`/`idct32` for all `dc` and `bit_depth`.
+#[inline]
+pub fn dc_only_idct_value(dc: i16, bit_depth: u8) -> i16 {
+    let t = (64 * dc as i32 + 64) >> 7;
+    let shift2 = 20 - bit_depth as i32;
+    let add2 = 1i32 << (shift2 - 1);
+    ((64 * t + add2) >> shift2).clamp(-32768, 32767) as i16
+}
+
+/// Dequantize a single DC coefficient (flat scaling — scaling lists disabled).
+#[inline]
+pub fn dequantize_dc(level: i16, params: DequantParams) -> i16 {
+    static LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
+    let qp_per = params.qp / 6;
+    let qp_rem = params.qp % 6;
+    let combined_scale = LEVEL_SCALE[qp_rem as usize] << qp_per;
+    let shift = params.bit_depth as i32 - 9 + params.log2_tr_size as i32;
+    let scaled = if shift >= 0 {
+        let add = if shift > 0 { 1i64 << (shift - 1) } else { 0 };
+        (i64::from(level) * combined_scale + add) >> shift
+    } else {
+        (i64::from(level) * combined_scale) << (-shift)
+    };
+    scaled.clamp(-32768, 32767) as i16
+}
+
+/// Dequantize a single DC coefficient with scaling factor `m` (H.265 Eq 8-309).
+#[inline]
+pub fn dequantize_dc_scaled(level: i16, params: DequantParams, m: u8) -> i16 {
+    static LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
+    let qp_per = params.qp / 6;
+    let qp_rem = params.qp % 6;
+    let level_scale = LEVEL_SCALE[qp_rem as usize];
+    let bd_shift = params.bit_depth as i32 + params.log2_tr_size as i32 - 5;
+    let prod = i64::from(level) * i64::from(m) * level_scale * (1i64 << qp_per);
+    let scaled = if bd_shift >= 0 {
+        let add = if bd_shift > 0 {
+            1i64 << (bd_shift - 1)
+        } else {
+            0
+        };
+        (prod + add) >> bd_shift
+    } else {
+        prod << (-bd_shift)
+    };
+    scaled.clamp(-32768, 32767) as i16
+}
+
+/// Add an `i16` residual block to a `u16` prediction plane with clamping to
+/// `[0, max_val]`, dispatching to AVX2 when available.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn add_residual_block(
+    plane: &mut [u16],
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    residual: &[i16],
+    size: usize,
+    max_val: i32,
+) {
+    incant!(
+        add_residual_block(plane, stride, x0, y0, residual, size, max_val),
+        [v3]
+    );
 }
 
 /// Generic inverse transform dispatch
