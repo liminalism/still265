@@ -23,6 +23,18 @@ record bpg.papercut.preparing-the-heic-implementation-commit-akr/1 : papercut {
     created_at 2026-08-10
 }
 
+record bpg.papercut.read-only-architecture-review-could-not-create/1 : papercut {
+    title "Read-only architecture review could not create a reviewer packet. Both…"
+    state verified
+    statement """
+        Read-only architecture review could not create a reviewer packet. Both CLI elevation and AKR handoff session creation required unavailable interactive approval.
+        """
+    observed_at git:5a1438b6c7b7b7aeed3dbd4a48738ef4d92803fa
+    about "akr"
+    author "codex"
+    created_at 2026-12-24
+}
+
 record bpg.papercut.repository-guidance-spells-the-context/1 : papercut {
     title "Repository guidance spells the context operation as…"
     state verified

@@ -28,7 +28,7 @@ Add the published crate:
 
 ```toml
 [dependencies]
-still265 = "0.6.1"
+still265 = "0.6.2"
 ```
 
 Encode an RGB image to HEIC and decode it back:

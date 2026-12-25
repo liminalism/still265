@@ -211,6 +211,41 @@ record bpg.observation.heic-color-metadata-ignored/3 : observation {
     supersedes [ @bpg.observation.heic-color-metadata-ignored/2 ]
 }
 
+record bpg.observation.heifer-slow-444-default-subsampling/1 : observation {
+    title "Heifer 1.9.0 benchmarks both still265 Slow rows as 4:2:0"
+    state superseded
+    statement """
+        The 0.6.2 optimization review traced Heifer's identical Slow rows to its default HeicEncodeOptions. The runner omits explicit subsampling for slow-444, but apply_default_chroma subsamples YCbCr with the same phase. Set preserve_chroma and verify the SPS before using the row to compare formats. The graphics result alone cannot identify the gain from transform skip.
+        """
+    observed_at git:5a1438b6c7b7b7aeed3dbd4a48738ef4d92803fa
+    method manual
+    watches [ "crates/still265/src/internal/bpg_encode/heic.rs" ]
+    author "dk"
+    source {
+        kind external
+        role evidence
+        url "https://github.com/HarpeLm/Heifer/blob/v1.9.0/benchmarks/src/main.rs#L213-L237"
+    }
+}
+
+record bpg.observation.heifer-slow-444-default-subsampling/2 : observation {
+    title "Heifer 1.9.0 benchmarks both still265 Slow rows as 4:2:0"
+    state verified
+    statement """
+        The 0.6.2 optimization review traced Heifer's identical Slow rows to its default HeicEncodeOptions. The runner omits explicit subsampling for slow-444, but apply_default_chroma subsamples YCbCr with the same phase. Set preserve_chroma and verify the SPS before using the row to compare formats. The graphics result alone cannot identify the gain from transform skip.
+        """
+    observed_at git:49132597ff45bab7966f94b3d9dccc4ebb2dc284
+    method manual
+    watches [ "crates/still265/src/internal/bpg_encode/heic.rs" ]
+    supersedes [ @bpg.observation.heifer-slow-444-default-subsampling/1 ]
+    author "dk"
+    source {
+        kind external
+        role evidence
+        url "https://github.com/HarpeLm/Heifer/blob/v1.9.0/benchmarks/src/main.rs#L213-L237"
+    }
+}
+
 record bpg.observation.pivotal-bucket-comparison/1 : observation {
     title "still265 does fewer evaluations than x265 in every bucket, yet is slower"
     state superseded
@@ -591,6 +626,128 @@ record bpg.observation.still265-license-provenance/4 : observation {
     review_after 2027-06-01
     supersedes [ @bpg.observation.still265-license-provenance/3 ]
     author "GitHub Uploader"
+}
+
+record bpg.observation.v062-decoder-speed-rss-and-conformance/1 : observation {
+    title "v0.6.2 decoder achieves 2.5x single-slice and 6.0x 48-tile grid speedup with ~50% lower peak RSS"
+    state superseded
+    scope [
+        path "crates/still265/src/internal/bpg_decode/**",
+        path "crates/still265/src/internal/bpg_encode/heic.rs",
+        path "crates/still265/src/internal/bpg_hevc_decode/**"
+    ]
+    statement """
+        In v0.6.2 (strictly semver-compatible with v0.6.1 0fabd27, audited PASS by Astra 6.3 read-only review), pure in-memory decoder benchmarks on Colab High-RAM (4 pinned AMD EPYC 7B12 cores, os.wait4 ru_maxrss, zero PNG overhead, bit-exact RGB8 output verified against 0.6.1) measure:
+        - 6.9 MP single-slice BPG (img06 3200x2160, QP 28, 4:2:0): decode 496.1 ms -> 197.7 ms (2.51x faster, peak RSS 83.0 -> 42.9 MiB, -48.4%); decode_into 502.9 -> 201.6 ms (2.49x faster, peak RSS 82.9 -> 42.5 MiB, -48.7%).
+        - 5.1 MP single-slice BPG (img05 1776x2856, QP 28, 4:2:0): decode 492.4 -> 265.5 ms (1.85x faster, peak RSS 61.9 -> 32.6 MiB, -47.3%).
+        - 12.6 MP 48-tile (8x6 of 512x512) Apple-style HEIC grid: decode 1036.5 -> 173.8 ms (5.96x faster, peak RSS 164.3 -> 79.5 MiB, -51.6%).
+        Key fixes and optimizations landed: ISO 23008-12:2022 imir axis & MIAF irot->imir order, ISO 23008-12 iovl 2-byte header + negative offset clipping, multi-colr/ipma/iloc hardening (v2 length check & zero-size extent rejection), deduplicated parallel streaming HEIC grid with deterministic clamped blits, DecodeRequest::decode_into zero-copy write, 10/12-bit RGB & YCgCo color-convert fixes + i64 limited-range BT.709 overflow fix, 12-bit DC-only dequant i64 widening, non-uniform tile ue+1 & loop_filter_across_tiles gating, AVX2 add_residual_block saturation, 4:2:2 90/270 rotation upsampling, streaming 7-tap Lanczos + hoisted SIMD YCbCr->RGB, 3-row rolling SAO EO buffer, gated release debug atomics, and container-level filter-scratch release preserving DecodedFrame maps for direct hevc::decode callers.
+        """
+    observed_at git:5a1438b6c7b7b7aeed3dbd4a48738ef4d92803fa
+    method command
+    watches [
+        "crates/still265/src/internal/bpg_decode/**",
+        "crates/still265/src/internal/bpg_encode/heic.rs",
+        "crates/still265/src/internal/bpg_hevc_decode/**"
+    ]
+    confidence high
+    author "dk"
+}
+
+record bpg.observation.v062-decoder-speed-rss-and-conformance/2 : observation {
+    title "v0.6.2 decoder achieves 2.5x single-slice and 6.0x 48-tile grid speedup with ~50% lower peak RSS"
+    state verified
+    scope [
+        path "crates/still265/src/internal/bpg_decode/**",
+        path "crates/still265/src/internal/bpg_encode/heic.rs",
+        path "crates/still265/src/internal/bpg_hevc_decode/**"
+    ]
+    statement """
+        In v0.6.2 (strictly semver-compatible with v0.6.1 0fabd27, audited PASS by Astra 6.3 read-only review), pure in-memory decoder benchmarks on Colab High-RAM (4 pinned AMD EPYC 7B12 cores, os.wait4 ru_maxrss, zero PNG overhead, bit-exact RGB8 output verified against 0.6.1) measure:
+        - 6.9 MP single-slice BPG (img06 3200x2160, QP 28, 4:2:0): decode 496.1 ms -> 197.7 ms (2.51x faster, peak RSS 83.0 -> 42.9 MiB, -48.4%); decode_into 502.9 -> 201.6 ms (2.49x faster, peak RSS 82.9 -> 42.5 MiB, -48.7%).
+        - 5.1 MP single-slice BPG (img05 1776x2856, QP 28, 4:2:0): decode 492.4 -> 265.5 ms (1.85x faster, peak RSS 61.9 -> 32.6 MiB, -47.3%).
+        - 12.6 MP 48-tile (8x6 of 512x512) Apple-style HEIC grid: decode 1036.5 -> 173.8 ms (5.96x faster, peak RSS 164.3 -> 79.5 MiB, -51.6%).
+        Key fixes and optimizations landed: ISO 23008-12:2022 imir axis & MIAF irot->imir order, ISO 23008-12 iovl 2-byte header + negative offset clipping, multi-colr/ipma/iloc hardening (v2 length check & zero-size extent rejection), deduplicated parallel streaming HEIC grid with deterministic clamped blits, DecodeRequest::decode_into zero-copy write, 10/12-bit RGB & YCgCo color-convert fixes + i64 limited-range BT.709 overflow fix, 12-bit DC-only dequant i64 widening, non-uniform tile ue+1 & loop_filter_across_tiles gating, AVX2 add_residual_block saturation, 4:2:2 90/270 rotation upsampling, streaming 7-tap Lanczos + hoisted SIMD YCbCr->RGB, 3-row rolling SAO EO buffer, gated release debug atomics, and container-level filter-scratch release preserving DecodedFrame maps for direct hevc::decode callers.
+        """
+    observed_at git:49132597ff45bab7966f94b3d9dccc4ebb2dc284
+    method command
+    watches [
+        "crates/still265/src/internal/bpg_decode/**",
+        "crates/still265/src/internal/bpg_encode/heic.rs",
+        "crates/still265/src/internal/bpg_hevc_decode/**"
+    ]
+    confidence high
+    supersedes [ @bpg.observation.v062-decoder-speed-rss-and-conformance/1 ]
+    author "dk"
+}
+
+record bpg.observation.v062-encoder-bdrate-and-x265-parity/1 : observation {
+    title "v0.6.2 encoder delivers -5.0% photo / -14.8% graphics BD-rate vs 0.6.1 and beats x265 slow and placebo"
+    state superseded
+    scope [
+        path "crates/still265/src/backend.rs",
+        path "crates/still265/src/encoder/**",
+        path "crates/still265/src/params.rs",
+        path "crates/still265/src/rdoq.rs",
+        path "crates/still265/src/residual.rs",
+        path "crates/still265/src/sao.rs"
+    ]
+    statement """
+        On the 10-image x 5-QP (22, 26, 30, 34, 38) Colab High-RAM (4 pinned AMD EPYC 7B12 cores, apples-to-apples ffmpeg decode + ssim2-cli) release panel (7 real photos/paintings, 2 graphics/UI: graphics_testsrc2 & ui_dashboard, 1 smooth gradient), v0.6.2 (promoted defaults: RDOQ CG-zeroing + last-pos optimization, RD-aware SAO with merge-left/up competition enabled by default in RustStillHevcEncoder, chroma distortion weight 1.6 on 4:2:0/4:2:2, frequency-ramped RDOQ LUT weight 1.20 clamped to 0.5..=2.0, fixed-point i64 RD sign-data-hiding, auto screen-content-gated 4x4 HEVC transform skip with step/sharp >= 0.25, PPS deblocking offset -1, Effort::Fast static residual pricing + forced 64x64 split) achieves:
+        - Slow vs 0.6.1 Slow (SAO on): Photos -5.00% SSIM2 / -4.95% PSNR_RGB / -1.69% PSNR_Y; Graphics -14.82% / -17.90% / -13.68%; Gradient -45.54% / -40.64% / -35.16%; All 10 -11.02% / -11.11% / -7.43% (wall 66.6s -> 72.8s, +9.4%).
+        - Slow vs 0.6.1 Slow (library default SAO off): Photos -3.55% / -5.49% / -0.53%; Graphics -17.97% / -22.34% / -14.56%; All 10 -6.01% / -8.42% / -3.27%.
+        - Fast vs 0.6.1 Fast (SAO on): Photos -6.91% / -8.03% / -6.39%; Graphics -18.12% / -20.82% / -16.34%; Gradient -42.37% / -41.05% / -31.49%; All 10 -12.70% / -13.89% / -10.89% (wall 30.6s -> 32.4s, +5.8%).
+        - Slow vs x265 slow CQP: Photos -2.91% SSIM2 / -4.68% PSNR_RGB / -0.60% PSNR_Y; Graphics -14.32% / -11.50% / -17.44%; All 10 -12.54% / -13.32% / -11.74%.
+        - Slow vs x265 placebo CQP: Photos -1.90% SSIM2 / -3.92% PSNR_RGB / -0.21% PSNR_Y; Graphics -1.38% / +2.07% / -4.30%; All 10 -9.28% / -10.09% / -8.86%.
+        - Determinism & conformance: SHA-256 bit-identical output across scalar vs SIMD (1T and 4T) and across 2T vs 4T WPP runs on both photos (img00) and screen content (ui_dashboard, TS_AUTO active); 12-bit SAO output verified 0-pixel-diff (max_diff=0 over 1280x886 Y-plane) against external FFmpeg HEVC decoder.
+        """
+    observed_at git:5a1438b6c7b7b7aeed3dbd4a48738ef4d92803fa
+    method command
+    watches [
+        "crates/still265/src/encoder/**",
+        "crates/still265/src/rdoq.rs",
+        "crates/still265/src/sao.rs",
+        "crates/still265/src/residual.rs",
+        "crates/still265/src/params.rs",
+        "crates/still265/src/backend.rs"
+    ]
+    confidence high
+    author "dk"
+}
+
+record bpg.observation.v062-encoder-bdrate-and-x265-parity/2 : observation {
+    title "v0.6.2 encoder delivers -5.0% photo / -14.8% graphics BD-rate vs 0.6.1 and beats x265 slow and placebo"
+    state verified
+    scope [
+        path "crates/still265/src/backend.rs",
+        path "crates/still265/src/encoder/**",
+        path "crates/still265/src/params.rs",
+        path "crates/still265/src/rdoq.rs",
+        path "crates/still265/src/residual.rs",
+        path "crates/still265/src/sao.rs"
+    ]
+    statement """
+        On the 10-image x 5-QP (22, 26, 30, 34, 38) Colab High-RAM (4 pinned AMD EPYC 7B12 cores, apples-to-apples ffmpeg decode + ssim2-cli) release panel (7 real photos/paintings, 2 graphics/UI: graphics_testsrc2 & ui_dashboard, 1 smooth gradient), v0.6.2 (promoted defaults: RDOQ CG-zeroing + last-pos optimization, RD-aware SAO with merge-left/up competition enabled by default in RustStillHevcEncoder, chroma distortion weight 1.6 on 4:2:0/4:2:2, frequency-ramped RDOQ LUT weight 1.20 clamped to 0.5..=2.0, fixed-point i64 RD sign-data-hiding, auto screen-content-gated 4x4 HEVC transform skip with step/sharp >= 0.25, PPS deblocking offset -1, Effort::Fast static residual pricing + forced 64x64 split) achieves:
+        - Slow vs 0.6.1 Slow (SAO on): Photos -5.00% SSIM2 / -4.95% PSNR_RGB / -1.69% PSNR_Y; Graphics -14.82% / -17.90% / -13.68%; Gradient -45.54% / -40.64% / -35.16%; All 10 -11.02% / -11.11% / -7.43% (wall 66.6s -> 72.8s, +9.4%).
+        - Slow vs 0.6.1 Slow (library default SAO off): Photos -3.55% / -5.49% / -0.53%; Graphics -17.97% / -22.34% / -14.56%; All 10 -6.01% / -8.42% / -3.27%.
+        - Fast vs 0.6.1 Fast (SAO on): Photos -6.91% / -8.03% / -6.39%; Graphics -18.12% / -20.82% / -16.34%; Gradient -42.37% / -41.05% / -31.49%; All 10 -12.70% / -13.89% / -10.89% (wall 30.6s -> 32.4s, +5.8%).
+        - Slow vs x265 slow CQP: Photos -2.91% SSIM2 / -4.68% PSNR_RGB / -0.60% PSNR_Y; Graphics -14.32% / -11.50% / -17.44%; All 10 -12.54% / -13.32% / -11.74%.
+        - Slow vs x265 placebo CQP: Photos -1.90% SSIM2 / -3.92% PSNR_RGB / -0.21% PSNR_Y; Graphics -1.38% / +2.07% / -4.30%; All 10 -9.28% / -10.09% / -8.86%.
+        - Determinism & conformance: SHA-256 bit-identical output across scalar vs SIMD (1T and 4T) and across 2T vs 4T WPP runs on both photos (img00) and screen content (ui_dashboard, TS_AUTO active); 12-bit SAO output verified 0-pixel-diff (max_diff=0 over 1280x886 Y-plane) against external FFmpeg HEVC decoder.
+        """
+    observed_at git:49132597ff45bab7966f94b3d9dccc4ebb2dc284
+    method command
+    watches [
+        "crates/still265/src/encoder/**",
+        "crates/still265/src/rdoq.rs",
+        "crates/still265/src/sao.rs",
+        "crates/still265/src/residual.rs",
+        "crates/still265/src/params.rs",
+        "crates/still265/src/backend.rs"
+    ]
+    confidence high
+    supersedes [ @bpg.observation.v062-encoder-bdrate-and-x265-parity/1 ]
+    author "dk"
 }
 
 record bpg.observation.wpp-idle-time/1 : observation {

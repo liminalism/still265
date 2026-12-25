@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 # still265 includes translated portions of x265, whose headers are GPL-2.0-or-later.
 # Use a valid SPDX expression for all publishable workspace crates.

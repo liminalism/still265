@@ -2,10 +2,10 @@ akr-lock 0.1
 project bpg-rs
 
 build {
-    tool "akr 0.8.2"
+    tool "akr 0.8.5"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:1f030b1afe9f38184ccfa794db2cf63792a5215b5975eb22a9f4e7544041cb77"
+    source_graph "sha256:be191ef2d981a36b5cf244cb0c71786bd4858f381d950c15d005112799a2ceeb"
 }
 
 source ".akr/project.akr" {
@@ -39,13 +39,13 @@ source ".akr/records/bpg/milestones.akr" {
 }
 
 source ".akr/records/bpg/observations.akr" {
-    hash "sha256:33a2eaa0a6d3dea45cd449174c1ad7cb55f86a0d494d8a92fc8434fef75e45b6"
-    records 26
+    hash "sha256:70fd45fd0e07032966df9745e0eaf2ddc1dcb6ca9718d266415c40ed4731d864"
+    records 32
 }
 
 source ".akr/records/bpg/papercuts.akr" {
-    hash "sha256:d807624fbeb277ce09af9cf7f0fc5b35834643f312282f5a68c2fc0afd6b6743"
-    records 13
+    hash "sha256:4d507930029dca18f7deda3cd6f0d23c2fdac1e4c1f17e9ec404a1e08a285894"
+    records 14
 }
 
 source ".akr/records/bpg/policies.akr" {
@@ -391,6 +391,16 @@ seal @bpg.observation.heic-color-metadata-ignored/3 {
     hash "sha256:0b8d05d4c431debc693b015acd13a6f265bcb35b4137b7ea1499b88fff77cc84"
 }
 
+seal @bpg.observation.heifer-slow-444-default-subsampling/1 {
+    state superseded
+    hash "sha256:0009010b82053d970e3a96f0105a5e16807486fa211061f3bb5f58ad796eb410"
+}
+
+seal @bpg.observation.heifer-slow-444-default-subsampling/2 {
+    state verified
+    hash "sha256:9fecd86a2100f28d788fd99144768c9d3c0ae831c62f4ee9758b050a383418f8"
+}
+
 seal @bpg.observation.pivotal-bucket-comparison/1 {
     state superseded
     hash "sha256:5768dc2486744ec9fdc49b2a81254623362f0a6601332d82ec529ca2a9f56c0d"
@@ -466,6 +476,26 @@ seal @bpg.observation.still265-license-provenance/4 {
     hash "sha256:6e19f71ffd82d5286ccb8e80f1a2e0e6ce99b2fa8c372fc68edc1810be55be2b"
 }
 
+seal @bpg.observation.v062-decoder-speed-rss-and-conformance/1 {
+    state superseded
+    hash "sha256:85d28ddddd56c08922a75875ca586ed8ed59f146de9665c49294e77381bcaf69"
+}
+
+seal @bpg.observation.v062-decoder-speed-rss-and-conformance/2 {
+    state verified
+    hash "sha256:5bf9e1ef3b266a8b1f4b39adce535967e37e4d349a0a66c69f2768e526a853e5"
+}
+
+seal @bpg.observation.v062-encoder-bdrate-and-x265-parity/1 {
+    state superseded
+    hash "sha256:b44c2db0ae498c3da3ea93a2e2f621b6f812cb42611c1cd5213f3525c4742ed4"
+}
+
+seal @bpg.observation.v062-encoder-bdrate-and-x265-parity/2 {
+    state verified
+    hash "sha256:8927f37df869464dbfe4654bc5bbda64dcbcdfff0c8db09359193f2fc25498f0"
+}
+
 seal @bpg.observation.wpp-idle-time/1 {
     state superseded
     hash "sha256:2fba60f0f23974d09c52eda355385116ea19335f64c72386c492d1b020664c94"
@@ -484,6 +514,11 @@ seal @bpg.papercut.a-broad-rg-over-the-cargo-registry-for-zune/1 {
 seal @bpg.papercut.preparing-the-heic-implementation-commit-akr/1 {
     state verified
     hash "sha256:2f69c7badef4c8b3db6eac67cef20cbab9eaaddaee22a601f36e0558c40b2018"
+}
+
+seal @bpg.papercut.read-only-architecture-review-could-not-create/1 {
+    state verified
+    hash "sha256:d59aa5d3d1b228f9efe35fa127e41ecf718ce7072287f4a883f9af5be49f8b71"
 }
 
 seal @bpg.papercut.repository-guidance-spells-the-context/1 {
