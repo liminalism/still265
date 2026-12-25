@@ -3,6 +3,7 @@ name = "toojpeg"
 version.workspace = true
 edition = "2021"
 license = "MIT"
+publish = false
 description = "Vendored baseline-DCT JPEG encoder (Rust port of TooJpeg) with a native-YCbCr-plane entry point for color-space-preserving BPG/HEIC->JPEG output."
 
 [lib]
